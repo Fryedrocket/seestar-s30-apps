@@ -46,15 +46,15 @@ jobs:
             echo "::warning::ANDROID_KEYSTORE_BASE64 not set; Gradle will generate a temporary debug keystore."
           fi
 
-      - name: Build S30 Pro Alpaca APK
+      - name: Build S30 Pro Alpaca Release APK
         working-directory: seestar-s30-android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Build S30 Pro Sky APK
+      - name: Build S30 Pro Sky Release APK
         working-directory: seestar-s30-sky
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Stage APKs, verify signer cert, and generate updates.json
+      - name: Stage APKs, verify cert/permissions, and generate updates.json
         id: meta
         env:
           TAG: ${{ github.ref_name }}
@@ -68,13 +68,22 @@ jobs:
 
           ALP_APK="seestar-s30-alpaca-${ALP_VER}.apk"
           SKY_APK="seestar-s30-sky-${SKY_VER}.apk"
-          cp seestar-s30-android/app/build/outputs/apk/debug/app-debug.apk "dist/${ALP_APK}"
-          cp seestar-s30-sky/app/build/outputs/apk/debug/app-debug.apk "dist/${SKY_APK}"
+          cp seestar-s30-android/app/build/outputs/apk/release/app-release.apk "dist/${ALP_APK}"
+          cp seestar-s30-sky/app/build/outputs/apk/release/app-release.apk "dist/${SKY_APK}"
 
           BT=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* | sort -V | tail -n 1)
           for f in "dist/${ALP_APK}" "dist/${SKY_APK}"; do
             echo "=== CERT $f ==="
             "$BT/apksigner" verify --print-certs "$f" | head -n 2
+            echo "=== CHECK NO REQUEST_INSTALL_PACKAGES / NOT DEBUGGABLE ==="
+            if "$BT/aapt2" dump badging "$f" | grep -q "REQUEST_INSTALL_PACKAGES"; then
+              echo "ERROR: $f still requests REQUEST_INSTALL_PACKAGES!" >&2
+              exit 1
+            fi
+            if "$BT/aapt2" dump badging "$f" | grep -q "application-debuggable"; then
+              echo "ERROR: $f is still debuggable!" >&2
+              exit 1
+            fi
           done
 
           ALP_SHA=$(sha256sum "dist/${ALP_APK}" | awk '{print $1}')

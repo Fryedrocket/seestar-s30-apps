@@ -6,31 +6,30 @@ Standalone Android apps for controlling and navigating the **ZWO Seestar S30 Pro
 
 | App | Package | Version | Purpose |
 | --- | --- | --- | --- |
-| **S30 Pro Alpaca** | `com.seestar.s30pro.alpaca` | `3.1.0` (`versionCode 12`) | Independent dual-camera control (`IMX585` tele + `IMX586` wide), live stacking, hyperbolic/parabolic autofocus, framing assistant (`Tele Box`), internal storage browser, LX200 TCP bridge (`port 4030`), and in-app GitHub updater |
-| **S30 Pro Sky** | `com.seestar.s30pro.sky` | `2.1.0` (`versionCode 4`) | Companion offline planetarium (`M1–M110` + NGC/IC), AR compass aiming, mosaic framing planner, 24h altitude curve, Telrad circles, direct Alpaca GoTo/Sync, and in-app GitHub updater |
+| **S30 Pro Alpaca** | `com.seestar.s30pro.alpaca` | `3.1.1` (`versionCode 13`) | Independent dual-camera control (`IMX585` tele + `IMX586` wide), live stacking, hyperbolic/parabolic autofocus, framing assistant (`Tele Box`), internal storage browser, LX200 TCP bridge (`port 4030`), and GitHub update checker |
+| **S30 Pro Sky** | `com.seestar.s30pro.sky` | `2.1.1` (`versionCode 5`) | Companion offline planetarium (`M1–M110` + NGC/IC), AR compass aiming, mosaic framing planner, 24h altitude curve, Telrad circles, direct Alpaca GoTo/Sync, and GitHub update checker |
 
 ## First-Time Install
 
 1. Open [Releases](https://github.com/Fryedrocket/seestar-s30-apps/releases/latest) on your Android phone.
 2. Download and install:
-   - `seestar-s30-alpaca-3.1.0.apk`
-   - `seestar-s30-sky-2.1.0.apk`
-3. Allow **Install unknown apps** when Android prompts (one-time per app).
+   - `seestar-s30-alpaca-3.1.1.apk`
+   - `seestar-s30-sky-2.1.1.apk`
 
-## Automatic In-App Updates
+## Update Checking (Play-Protect-Safe)
 
-Once installed, both apps can pull future updates directly from **GitHub Releases** — no manual browser downloads needed:
+Both apps check **GitHub Releases** automatically and alert you when a newer version is available — without requesting `REQUEST_INSTALL_PACKAGES` or bundling self-installing APK code (which avoids Google Play Protect dropper warnings):
 
-- **S30 Pro Alpaca:** **More → App Updates → Check for Updates → Download & Install** (shows a glowing dot on the `More` tab when an update is found while online).
-- **S30 Pro Sky:** **Link icon (top-right) → App Updates → Check → Download & Install**.
+- **S30 Pro Alpaca:** **More → App Updates → Check → Download Update ↗** (shows a blue dot on the `More` tab when an update is found while online).
+- **S30 Pro Sky:** **Link icon (top-right) → App Updates → Check → Download ↗**.
 
 How it works:
 1. Reads `https://github.com/Fryedrocket/seestar-s30-apps/releases/latest/download/updates.json` (with automatic fallback to the GitHub Releases API).
-2. Verifies the downloaded APK comes strictly from HTTPS `github.com` / `*.githubusercontent.com`.
-3. Verifies the **SHA-256 checksum** before launching Android's native Package Installer for an in-place upgrade.
+2. Enforces HTTPS URLs strictly on `github.com` / `*.githubusercontent.com` and displays the release notes + SHA-256 digest prefix.
+3. Hands the direct APK download link to your device's browser — tap the downloaded APK to upgrade in place.
 4. Fails quietly when connected only to the Seestar AP Wi-Fi without internet access.
 
-> **Important signing note:** Android only permits in-place upgrades when the new APK is signed with the **same keystore** as the installed APK. For GitHub Actions releases, configure the repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` so CI signs with the same certificate.
+> **Signing note:** Both apps ship as **non-debuggable release APKs** signed with the same persistent keystore stored in `ANDROID_KEYSTORE_BASE64` so every GitHub Actions release upgrades seamlessly in place.
 
 ## Key Features
 

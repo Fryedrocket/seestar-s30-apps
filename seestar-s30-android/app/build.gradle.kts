@@ -11,13 +11,15 @@ android {
         applicationId = "com.seestar.s30pro.alpaca"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "3.1.0"
+        versionCode = 13
+        versionName = "3.1.1"
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
         }
         debug {
             isDebuggable = true

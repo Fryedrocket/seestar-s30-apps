@@ -5,10 +5,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -129,14 +127,16 @@ object AppUpdaterLogic {
     }
 }
 
+/**
+ * Play-Protect-safe GitHub Releases update checker.
+ * Checks updates.json (with GitHub API fallback) and hands the verified HTTPS
+ * download URL directly to the device browser — no REQUEST_INSTALL_PACKAGES or
+ * self-installing APK code.
+ */
 class AppUpdater(private val activity: Activity) {
     private val pkgName = activity.packageName
-    private val authority = "$pkgName.updateprovider"
     private val assetPrefix = "seestar-s30-sky"
-
     @Volatile private var lastRemote: UpdateInfo? = null
-    @Volatile private var cachedApkReady = false
-    @Volatile private var cachedVersionName = ""
 
     fun currentVersion(): Pair<String, Long> {
         return try {
@@ -164,7 +164,7 @@ class AppUpdater(private val activity: Activity) {
                 instanceFollowRedirects = false
                 connectTimeout = connectMs
                 readTimeout = readMs
-                setRequestProperty("User-Agent", "SeestarS30Pro-Updater/1.0")
+                setRequestProperty("User-Agent", "SeestarS30Pro-UpdateCheck/1.0")
                 setRequestProperty("Accept", accept)
             }
             val code = conn.responseCode
@@ -184,9 +184,7 @@ class AppUpdater(private val activity: Activity) {
         val conn = openWithRedirects(url, accept, connectMs = 7000, readMs = 10000)
         try {
             val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code")
-            }
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
             conn.disconnect()
@@ -212,8 +210,6 @@ class AppUpdater(private val activity: Activity) {
 
             lastRemote = info
             val avail = AppUpdaterLogic.isUpdateAvailable(curName, curCode, info)
-            val cacheFile = File(File(activity.cacheDir, UpdateFileProvider.UPDATE_DIR_NAME), UpdateFileProvider.UPDATE_APK_NAME)
-            val ready = avail && cachedApkReady && cachedVersionName == info.versionName && cacheFile.exists()
             out.put("ok", true)
                 .put("updateAvailable", avail)
                 .put("latestVersion", info.versionName)
@@ -222,8 +218,8 @@ class AppUpdater(private val activity: Activity) {
                 .put("sizeBytes", info.sizeBytes)
                 .put("notes", info.notes)
                 .put("sha256", info.sha256)
+                .put("downloadUrl", info.downloadUrl)
                 .put("pageUrl", info.pageUrl)
-                .put("downloaded", ready)
         } catch (e: Throwable) {
             out.put("ok", false)
                 .put("offline", true)
@@ -232,118 +228,26 @@ class AppUpdater(private val activity: Activity) {
         }
     }
 
-    fun downloadAndInstall(onProgress: (JSONObject) -> Unit): JSONObject {
-        val remote = lastRemote ?: run {
-            val chk = checkForUpdate()
-            if (!chk.optBoolean("ok")) return chk
-            if (!chk.optBoolean("updateAvailable")) return chk
-            lastRemote ?: return JSONObject().put("ok", false).put("error", "No update metadata.")
-        }
-
-        val dir = File(activity.cacheDir, UpdateFileProvider.UPDATE_DIR_NAME)
-        if (!dir.exists()) dir.mkdirs()
-        val dest = File(dir, UpdateFileProvider.UPDATE_APK_NAME)
-        val tmp = File(dir, "update.apk.part")
-
-        if (cachedApkReady && cachedVersionName == remote.versionName && dest.exists() &&
-            (remote.sha256.isEmpty() || AppUpdaterLogic.sha256Hex(dest) == remote.sha256)
-        ) {
-            return triggerInstall(dest, remote)
-        }
-
-        var conn: HttpURLConnection? = null
-        try {
-            if (tmp.exists()) tmp.delete()
-            onProgress(JSONObject().put("phase", "downloading").put("pct", 0).put("received", 0).put("total", remote.sizeBytes))
-            conn = openWithRedirects(remote.downloadUrl, "application/vnd.android.package-archive,*/*", connectMs = 10000, readMs = 30000)
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                return JSONObject().put("ok", false).put("error", "Download failed (HTTP $code).")
-            }
-            val total = conn.contentLengthLong.let { if (it > 0) it else remote.sizeBytes }
-            var received = 0L
-            var lastReportMs = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(tmp).use { output ->
-                    val buf = ByteArray(16384)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        received += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastReportMs >= 180L || (total > 0 && received >= total)) {
-                            lastReportMs = now
-                            val pct = if (total > 0) ((received * 100L) / total).toInt().coerceIn(0, 100) else 0
-                            onProgress(JSONObject().put("phase", "downloading").put("pct", pct).put("received", received).put("total", total))
-                        }
-                    }
-                }
-            }
-            if (received < 10_000L) {
-                tmp.delete()
-                return JSONObject().put("ok", false).put("error", "Downloaded file is unexpectedly small ($received bytes).")
-            }
-            if (remote.sha256.isNotEmpty()) {
-                onProgress(JSONObject().put("phase", "verifying").put("pct", 100).put("received", received).put("total", total))
-                val actual = AppUpdaterLogic.sha256Hex(tmp)
-                if (!actual.equals(remote.sha256, ignoreCase = true)) {
-                    tmp.delete()
-                    cachedApkReady = false
-                    return JSONObject().put("ok", false).put("error", "SHA-256 verification failed. Update discarded.")
-                }
-            }
-            if (dest.exists()) dest.delete()
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-            cachedApkReady = true
-            cachedVersionName = remote.versionName
-            onProgress(JSONObject().put("phase", "installing").put("pct", 100).put("received", received).put("total", total))
-            return triggerInstall(dest, remote)
-        } catch (e: Throwable) {
-            try { tmp.delete() } catch (_: Throwable) {}
-            return JSONObject().put("ok", false).put("error", "Update failed: ${e.message ?: "error"}")
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    private fun triggerInstall(apkFile: File, remote: UpdateInfo): JSONObject {
-        if (!apkFile.exists()) {
-            return JSONObject().put("ok", false).put("error", "Update APK missing from cache.")
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+    fun openDownloadInBrowser(): JSONObject {
+        val targetUrl = lastRemote?.downloadUrl?.takeIf { AppUpdaterLogic.isAllowedDownloadUrl(it) }
+            ?: AppUpdaterLogic.RELEASES_PAGE_URL
+        return try {
             activity.runOnUiThread {
                 try {
-                    val permIntent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:$pkgName")
-                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    activity.startActivity(permIntent)
+                    activity.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                            .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    )
                 } catch (_: Throwable) {}
             }
-            return JSONObject()
-                .put("ok", false)
-                .put("needsPermission", true)
-                .put("downloaded", true)
-                .put("error", "Enable 'Install unknown apps' for this app, then tap Install again.")
+            JSONObject()
+                .put("ok", true)
+                .put("openedBrowser", true)
+                .put("latestVersion", lastRemote?.versionName ?: "")
+                .put("downloadUrl", targetUrl)
+        } catch (e: Throwable) {
+            JSONObject().put("ok", false).put("error", "Could not open browser: ${e.message ?: "error"}")
         }
-        val uri = UpdateFileProvider.apkUri(authority)
-        activity.runOnUiThread {
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, UpdateFileProvider.APK_MIME)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-            }
-            activity.startActivity(installIntent)
-        }
-        return JSONObject()
-            .put("ok", true)
-            .put("installedPrompt", true)
-            .put("downloaded", true)
-            .put("latestVersion", remote.versionName)
     }
 
     fun openReleasesPage() {

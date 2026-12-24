@@ -49,7 +49,6 @@ class MainActivity : Activity() {
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             settings.setSupportZoom(false)
 
             webViewClient = WebViewClient()
@@ -269,20 +268,10 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun installAppUpdate(cbName: String, progressName: String) {
+        fun installAppUpdate(cbName: String, _progressName: String) {
             val safeCb = cbName.replace(Regex("[^a-zA-Z0-9_]"), "")
-            val safeProg = progressName.replace(Regex("[^a-zA-Z0-9_]"), "")
             ioPool.execute {
-                val res = updater.downloadAndInstall { prog ->
-                    if (safeProg.isNotEmpty()) {
-                        val js = prog.toString()
-                        runOnUiThread {
-                            if (this@MainActivity::webView.isInitialized) {
-                                webView.evaluateJavascript("window.$safeProg && window.$safeProg($js);", null)
-                            }
-                        }
-                    }
-                }.toString()
+                val res = updater.openDownloadInBrowser().toString()
                 if (safeCb.isNotEmpty()) {
                     runOnUiThread {
                         if (this@MainActivity::webView.isInitialized) {

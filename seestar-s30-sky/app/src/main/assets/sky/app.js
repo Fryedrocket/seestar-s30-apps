@@ -1389,9 +1389,7 @@
     const notes = $("sky-update-notes");
     const btnCheck = $("btn-sky-update-check");
     const btnInstall = $("btn-sky-update-install");
-    const progWrap = $("sky-update-progress-wrap");
     if (btnCheck) btnCheck.disabled = false;
-    if (progWrap && !res?.needsPermission && !res?.installedPrompt) progWrap.hidden = true;
     if (!res) return;
 
     if (res.currentVersion && badge && !res.updateAvailable) {
@@ -1402,11 +1400,14 @@
       const sizeStr = res.sizeBytes ? ` (${fmtBytes(res.sizeBytes)})` : "";
       if (status) status.textContent = `Update v${res.latestVersion} available${sizeStr}. Current: v${res.currentVersion}.`;
       if (notes) {
-        if (res.notes) { notes.textContent = res.notes.slice(0, 420); notes.hidden = false; }
+        const parts = [];
+        if (res.notes) parts.push(res.notes.slice(0, 340));
+        if (res.sha256) parts.push(`SHA-256: ${res.sha256.slice(0, 16)}…`);
+        if (parts.length) { notes.textContent = parts.join("\n"); notes.hidden = false; }
         else notes.hidden = true;
       }
       if (btnInstall) {
-        btnInstall.textContent = res.downloaded ? "Install APK" : "Download & Install";
+        btnInstall.textContent = "Download ↗";
         btnInstall.hidden = false;
       }
       if (!silent) showToast(`Sky update v${res.latestVersion} available!`, false);
@@ -1421,23 +1422,6 @@
     }
   }
 
-  window.onSkyUpdateProgress = (prog) => {
-    const wrap = $("sky-update-progress-wrap");
-    const fill = $("sky-update-progress-fill");
-    const lbl = $("sky-update-progress-label");
-    const pct = $("sky-update-progress-pct");
-    if (!wrap || !prog) return;
-    wrap.hidden = false;
-    const p = Math.max(0, Math.min(100, Number(prog.pct || 0)));
-    if (fill) fill.style.inlineSize = `${p}%`;
-    if (pct) pct.textContent = `${p}%`;
-    if (lbl) {
-      lbl.textContent = prog.phase === "verifying" ? "Verifying SHA-256…" :
-        prog.phase === "installing" ? "Opening installer…" :
-        `Downloading ${fmtBytes(prog.received || 0)}…`;
-    }
-  };
-
   function bindSkyUpdater() {
     let cur = null;
     try {
@@ -1448,7 +1432,7 @@
 
     $("btn-sky-update-check")?.addEventListener("click", async () => {
       if (!window.SkyNative?.checkAppUpdate) {
-        $("sky-update-status").textContent = "In-app GitHub updater runs inside the installed Android APK.";
+        $("sky-update-status").textContent = "GitHub update checker runs inside the installed Android APK.";
         return;
       }
       $("btn-sky-update-check").disabled = true;
@@ -1460,17 +1444,14 @@
     $("btn-sky-update-install")?.addEventListener("click", async () => {
       if (!window.SkyNative?.installAppUpdate) return;
       $("btn-sky-update-install").disabled = true;
-      $("sky-update-progress-wrap").hidden = false;
       const res = await callNative("installAppUpdate");
       $("btn-sky-update-install").disabled = false;
       if (res?.ok) {
-        $("sky-update-status").textContent = `Installer opened for v${res.latestVersion}. Confirm to update in place.`;
-        showToast("Tap Install in Android's prompt to update.", false);
+        $("sky-update-status").textContent = `Opened v${res.latestVersion} download in your browser — tap the file when done to update.`;
+        showToast("Download started in browser.", false);
       } else {
-        if (!res?.needsPermission) $("sky-update-progress-wrap").hidden = true;
-        $("sky-update-status").textContent = res?.error || "Update failed.";
-        if (res?.downloaded) { $("btn-sky-update-install").textContent = "Install APK"; $("btn-sky-update-install").hidden = false; }
-        showToast(res?.error || "Update failed.", true);
+        $("sky-update-status").textContent = res?.error || "Could not open download link.";
+        showToast(res?.error || "Could not open download link.", true);
       }
     });
 

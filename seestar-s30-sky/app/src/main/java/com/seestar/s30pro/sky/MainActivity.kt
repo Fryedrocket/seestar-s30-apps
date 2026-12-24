@@ -348,14 +348,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         @JavascriptInterface
         fun installAppUpdate(cbId: String) = runAsync(cbId) {
-            updater.downloadAndInstall { prog ->
-                val js = prog.toString()
-                runOnUiThread {
-                    if (this@MainActivity::webView.isInitialized) {
-                        webView.evaluateJavascript("window.onSkyUpdateProgress && window.onSkyUpdateProgress($js);", null)
-                    }
-                }
-            }
+            updater.openDownloadInBrowser()
         }
 
         @JavascriptInterface

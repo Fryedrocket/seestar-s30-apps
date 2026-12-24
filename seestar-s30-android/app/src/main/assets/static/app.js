@@ -1664,9 +1664,7 @@
     const btnCheck = $("btn-update-check");
     const btnInstall = $("btn-update-install");
     const dot = $("more-update-dot");
-    const progWrap = $("update-progress-wrap");
     if (btnCheck) btnCheck.disabled = false;
-    if (progWrap && !res?.needsPermission && !res?.installedPrompt) progWrap.hidden = true;
     if (!res) return;
 
     if (res.currentVersion && pill && !res.updateAvailable) {
@@ -1679,11 +1677,14 @@
       const sizeStr = res.sizeBytes ? ` (${fmtBytes(res.sizeBytes)})` : "";
       if (status) status.textContent = `New version v${res.latestVersion} is ready${sizeStr}. Current: v${res.currentVersion}.`;
       if (notes) {
-        if (res.notes) { notes.textContent = res.notes.slice(0, 420); notes.hidden = false; }
+        const parts = [];
+        if (res.notes) parts.push(res.notes.slice(0, 340));
+        if (res.sha256) parts.push(`SHA-256: ${res.sha256.slice(0, 16)}…`);
+        if (parts.length) { notes.textContent = parts.join("\n"); notes.hidden = false; }
         else notes.hidden = true;
       }
       if (btnInstall) {
-        btnInstall.textContent = res.downloaded ? "Install Downloaded APK" : "Download & Install";
+        btnInstall.textContent = "Download Update ↗";
         btnInstall.hidden = false;
       }
       if (!silent) showToast(`Update v${res.latestVersion} available on GitHub.`, false);
@@ -1702,35 +1703,16 @@
 
   window.__onAlpacaUpdateCheck = (res) => applyUpdateResult(res, false);
   window.__onAlpacaUpdateCheckSilent = (res) => applyUpdateResult(res, true);
-  window.__onAlpacaUpdateProgress = (prog) => {
-    const wrap = $("update-progress-wrap");
-    const fill = $("update-progress-fill");
-    const lbl = $("update-progress-label");
-    const pct = $("update-progress-pct");
-    if (!wrap || !prog) return;
-    wrap.hidden = false;
-    const p = Math.max(0, Math.min(100, Number(prog.pct || 0)));
-    if (fill) fill.style.inlineSize = `${p}%`;
-    if (pct) pct.textContent = `${p}%`;
-    if (lbl) {
-      lbl.textContent = prog.phase === "verifying" ? "Verifying SHA-256…" :
-        prog.phase === "installing" ? "Opening installer…" :
-        `Downloading ${fmtBytes(prog.received || 0)}…`;
-    }
-  };
   window.__onAlpacaUpdateInstall = (res) => {
     const btnInstall = $("btn-update-install");
     const status = $("update-status-text");
-    const wrap = $("update-progress-wrap");
     if (btnInstall) btnInstall.disabled = false;
     if (res?.ok) {
-      if (status) status.textContent = `Installer opened for v${res.latestVersion}. Confirm to update in place.`;
-      showToast("Tap Install in Android's prompt to finish updating.", false);
+      if (status) status.textContent = `Opened v${res.latestVersion} download in your browser — tap the file when done to update.`;
+      showToast("Download started in browser.", false);
     } else {
-      if (wrap && !res?.needsPermission) wrap.hidden = true;
-      if (status) status.textContent = res?.error || "Update failed.";
-      if (btnInstall && res?.downloaded) { btnInstall.textContent = "Install Downloaded APK"; btnInstall.hidden = false; }
-      showToast(res?.error || "Update failed.", true);
+      if (status) status.textContent = res?.error || "Could not open download link.";
+      showToast(res?.error || "Could not open download link.", true);
     }
   };
 
@@ -1744,7 +1726,7 @@
 
     $("btn-update-check")?.addEventListener("click", () => {
       if (!window.AndroidBridge?.checkAppUpdate) {
-        $("update-status-text").textContent = "In-app GitHub updater runs inside the installed Android APK.";
+        $("update-status-text").textContent = "GitHub update checker runs inside the installed Android APK.";
         return;
       }
       $("btn-update-check").disabled = true;
@@ -1755,8 +1737,7 @@
     $("btn-update-install")?.addEventListener("click", () => {
       if (!window.AndroidBridge?.installAppUpdate) return;
       $("btn-update-install").disabled = true;
-      $("update-progress-wrap").hidden = false;
-      window.AndroidBridge.installAppUpdate("__onAlpacaUpdateInstall", "__onAlpacaUpdateProgress");
+      window.AndroidBridge.installAppUpdate("__onAlpacaUpdateInstall", "");
     });
 
     $("btn-update-releases")?.addEventListener("click", () => {
