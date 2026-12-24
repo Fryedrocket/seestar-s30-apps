@@ -238,9 +238,13 @@ object ImageMath {
      * Samples only the target preview grid directly from the column-major raw buffer,
      * skipping 94%-98% of pixels and avoiding a 16.6 MB full-frame ShortArray allocation.
      */
-    fun decodeImageBytesFast(raw: ByteArray, maxDim: Int = 720, bayerHint: String? = null): DecodedImage {
-        if (raw.size < 44) throw IllegalArgumentException("ImageBytes too short (${raw.size} B)")
-        val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+    fun decodeImageBytesFast(raw: ByteArray, maxDim: Int = 720, bayerHint: String? = null): DecodedImage =
+        decodeImageBytesFast(raw, raw.size, maxDim, bayerHint)
+
+    fun decodeImageBytesFast(raw: ByteArray, rawLen: Int, maxDim: Int = 720, bayerHint: String? = null): DecodedImage {
+        val safeLen = min(raw.size, max(0, rawLen))
+        if (safeLen < 44) throw IllegalArgumentException("ImageBytes too short ($safeLen B)")
+        val buf = ByteBuffer.wrap(raw, 0, safeLen).order(ByteOrder.LITTLE_ENDIAN)
         val metaVer = buf.int
         val errNum = buf.int
         buf.int // clientTx
@@ -255,13 +259,13 @@ object ImageMath {
 
         if (metaVer != 1) throw IllegalArgumentException("Unsupported MetadataVersion: $metaVer")
         if (errNum != 0) {
-            val msg = if (dataStart in 0 until raw.size) {
-                String(raw, dataStart, raw.size - dataStart, Charsets.UTF_8)
+            val msg = if (dataStart in 0 until safeLen) {
+                String(raw, dataStart, safeLen - dataStart, Charsets.UTF_8)
             } else ""
             throw RuntimeException("Alpaca ImageBytes error $errNum: $msg")
         }
         if (width <= 0 || height <= 0) throw IllegalArgumentException("Invalid image dimensions: ${width}x$height")
-        if (dataStart < 44 || dataStart > raw.size) {
+        if (dataStart < 44 || dataStart > safeLen) {
             throw IllegalArgumentException("Invalid ImageBytes DataStart: $dataStart")
         }
 
@@ -269,8 +273,8 @@ object ImageMath {
         val srcChannels = if (rank == 3 && dim3 >= 3) 3 else 1
         val es = elemByteSize(transElemType)
         val expectedBytes = width.toLong() * height.toLong() * planes.toLong() * es.toLong()
-        if (raw.size - dataStart < expectedBytes) {
-            throw IllegalArgumentException("ImageBytes truncated: got ${raw.size - dataStart} B, expected $expectedBytes B")
+        if (safeLen - dataStart < expectedBytes) {
+            throw IllegalArgumentException("ImageBytes truncated: got ${safeLen - dataStart} B, expected $expectedBytes B")
         }
 
         val targetMax = max(160, maxDim)
@@ -504,6 +508,49 @@ object ImageMath {
         return ImageStats(minV, maxV, mean, median, p02, p995, hist, blackPt, autoMid, whitePt, focus)
     }
 
+    data class QuickAutoStf(val median: Int, val autoBlack: Double, val autoMid: Double, val autoWhite: Double)
+
+    private val quickSampleScratch = ThreadLocal.withInitial { IntArray(1024) }
+
+    /**
+     * Lightweight ~1,024-sample STF estimator with zero boxed ArrayList allocations
+     * for high-FPS Alpaca live preview loops.
+     */
+    fun computeQuickAutoStf(img: DecodedImage): QuickAutoStf {
+        val totalPx = img.width * img.height
+        if (totalPx == 0) return QuickAutoStf(0, 0.0, 0.25, 1.0)
+        val scratch = quickSampleScratch.get()!!
+        val targetSamples = min(scratch.size, totalPx)
+        val step = max(1, totalPx / targetSamples)
+        val px = img.pixelsU16
+        val ch = img.channels
+        var n = 0
+        var i = 0
+        while (i < totalPx && n < scratch.size) {
+            val idx = i * ch
+            scratch[n++] = if (ch == 3) {
+                ((px[idx].toInt() and 0xFFFF) * 3 +
+                    (px[idx + 1].toInt() and 0xFFFF) * 6 +
+                    (px[idx + 2].toInt() and 0xFFFF)) / 10
+            } else {
+                px[idx].toInt() and 0xFFFF
+            }
+            i += step
+        }
+        java.util.Arrays.sort(scratch, 0, n)
+        val median = scratch[n / 2]
+        val p02 = scratch[max(0, (n * 0.02).toInt())]
+        val p995 = scratch[min(n - 1, (n * 0.995).toInt())]
+        val blackPt = max(0.0, min(0.85, (p02 * 0.9) / 65535.0))
+        val whitePt = max(blackPt + 0.05, min(1.0, max(p995 * 1.08, median * 2.5 + 4096.0) / 65535.0))
+        val normMed = (median / 65535.0 - blackPt) / max(1e-4, whitePt - blackPt)
+        val targetBg = 0.18
+        val autoMid = if (normMed in 0.005..0.95) {
+            max(0.05, min(0.85, (normMed * (1.0 - targetBg)) / max(1e-4, normMed + targetBg - 2.0 * normMed * targetBg)))
+        } else 0.25
+        return QuickAutoStf(median, blackPt, autoMid, whitePt)
+    }
+
     /**
      * Measures star sharpness via median Half-Flux Diameter (HFD) over detected star centroids,
      * plus a Tenengrad gradient score fallback for extended scenes / severe defocus.
@@ -685,6 +732,7 @@ object ImageMath {
     }
 
     private val lutCache = ThreadLocal.withInitial { IntArray(65536) }
+    private val lutKeyCache = ThreadLocal.withInitial { intArrayOf(-1, -1, -1) }
 
     fun renderArgb(
         img: DecodedImage,
@@ -699,22 +747,29 @@ object ImageMath {
         val span = max(1e-4, white - black)
 
         val lut = lutCache.get()!!
-        val blackU = black * 65535.0
-        val invSpanU = 1.0 / (span * 65535.0)
-        val isLinear = abs(mid - 0.5) < 1e-4
-        val mSub1 = mid - 1.0
-        val m2Sub1 = 2.0 * mid - 1.0
-        for (i in 0 until 65536) {
-            val norm = (i - blackU) * invSpanU
-            lut[i] = when {
-                norm <= 0.0 -> 0
-                norm >= 1.0 -> 255
-                isLinear -> max(0, min(255, (norm * 255.0 + 0.5).toInt()))
-                else -> {
-                    val v = (mSub1 * norm) / (m2Sub1 * norm - mid)
-                    max(0, min(255, (v * 255.0 + 0.5).toInt()))
+        val key = lutKeyCache.get()!!
+        val bk = (black * 1000.0).roundToInt()
+        val mk = (mid * 1000.0).roundToInt()
+        val wk = (white * 1000.0).roundToInt()
+        if (key[0] != bk || key[1] != mk || key[2] != wk) {
+            val blackU = black * 65535.0
+            val invSpanU = 1.0 / (span * 65535.0)
+            val isLinear = abs(mid - 0.5) < 1e-4
+            val mSub1 = mid - 1.0
+            val m2Sub1 = 2.0 * mid - 1.0
+            for (i in 0 until 65536) {
+                val norm = (i - blackU) * invSpanU
+                lut[i] = when {
+                    norm <= 0.0 -> 0
+                    norm >= 1.0 -> 255
+                    isLinear -> max(0, min(255, (norm * 255.0 + 0.5).toInt()))
+                    else -> {
+                        val v = (mSub1 * norm) / (m2Sub1 * norm - mid)
+                        max(0, min(255, (v * 255.0 + 0.5).toInt()))
+                    }
                 }
             }
+            key[0] = bk; key[1] = mk; key[2] = wk
         }
 
         val argb = IntArray(dstW * dstH)
@@ -870,11 +925,17 @@ object FitsUtils {
     fun decodeImageBytesFast(raw: ByteArray, maxDim: Int = 720, bayerHint: String? = null): DecodedImage =
         ImageMath.decodeImageBytesFast(raw, maxDim, bayerHint)
 
+    fun decodeImageBytesFast(raw: ByteArray, rawLen: Int, maxDim: Int = 720, bayerHint: String? = null): DecodedImage =
+        ImageMath.decodeImageBytesFast(raw, rawLen, maxDim, bayerHint)
+
     fun decodeImageArrayJson(payload: JSONObject, bayerHint: String? = null): DecodedImage =
         ImageMath.decodeImageArrayJson(payload, bayerHint)
 
     fun computeStats(img: DecodedImage, bins: Int = 64, includeFocus: Boolean = true): ImageStats =
         ImageMath.computeStats(img, bins, includeFocus)
+
+    fun computeQuickAutoStf(img: DecodedImage): ImageMath.QuickAutoStf =
+        ImageMath.computeQuickAutoStf(img)
 
     fun measureFocusMetric(img: DecodedImage): FocusMetric =
         ImageMath.measureFocusMetric(img)

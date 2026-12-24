@@ -71,12 +71,15 @@
       showPrev: false,
       viewStack: false,
       stack: { active: false, frameCount: 0, rejectedCount: 0, totalExposureSec: 0, lastShiftX: 0, lastShiftY: 0, hasStack: false, align: true, maxHfd: 0 },
-      // Fast JPEG Cloud-Watch
+      // Fast Live Stream (RTSP 20fps → Turbo Alpaca MJPEG)
       fastLoop: false,
       fastRunning: false,
-      fastExp: id === 1 ? 0.1 : 0.2,
-      fastBin: 2,
+      fastAbort: null,
+      fastExp: 0.05,
+      fastBin: 4,
       fastMaxDim: id === 1 ? 480 : 640,
+      fastRoi: 1,
+      fastSource: "auto",
       fastMode: "expose",
       fps: 0,
       lastFrameMs: 0,
@@ -97,6 +100,8 @@
     targetArcmin: 0,
     targetMinArcmin: 0,
     targetName: "",
+    targetRa: null,
+    targetDec: null,
     targetCatalogPa: 0,
     frameTab: "comp",
     frameSensorCam: 0,
@@ -457,112 +462,276 @@
     });
   }
 
-  function updateFpsChip(id, fps, ms) {
+  function updateFpsChip(id, fps, ms, src = "") {
     const el = $(`cam-fps-${id}`);
     if (!el) return;
     if (!fps && !ms) { el.hidden = true; return; }
     el.hidden = false;
-    el.textContent = fps > 0 ? `${fps.toFixed(1)} fps · ${ms}ms` : `${ms}ms`;
+    const prefix = src === "rtsp" ? "RTSP " : src === "pull" ? "PULL " : "";
+    el.textContent = fps > 0 ? `${prefix}${fps.toFixed(1)} fps · ${ms}ms` : `${prefix}${ms}ms`;
   }
 
-  function updateFastDiag(id, resp, totalMs) {
+  function updateFastDiagFromHeaders(id, getHdr, totalMs) {
     const el = $(`fast-diag-${id}`);
-    if (!el || !resp) return;
-    const expMs = Number(resp.headers.get("X-Timing-Exp-Ms") || 0);
-    const dlMs = Number(resp.headers.get("X-Timing-Dl-Ms") || 0);
-    const encMs = Number(resp.headers.get("X-Timing-Enc-Ms") || 0);
-    const rawBytes = Number(resp.headers.get("X-Raw-Bytes") || 0);
-    const rawW = Number(resp.headers.get("X-Raw-W") || 0);
-    const rawH = Number(resp.headers.get("X-Raw-H") || 0);
-    const fastRo = resp.headers.get("X-Fast-Readout") === "1";
+    if (!el) return;
+    const src = (getHdr("x-source") || "").toLowerCase();
+    const expMs = Number(getHdr("x-timing-exp-ms") || 0);
+    const dlMs = Number(getHdr("x-timing-dl-ms") || 0);
+    const encMs = Number(getHdr("x-timing-enc-ms") || 0);
+    const rawBytes = Number(getHdr("x-raw-bytes") || 0);
+    const rawW = Number(getHdr("x-raw-w") || 0);
+    const rawH = Number(getHdr("x-raw-h") || 0);
+    const fastRo = getHdr("x-fast-readout") === "1";
+    const rtspHint = getHdr("x-rtsp-hint") || "";
     const parts = [];
+    if (src === "rtsp") parts.push("RTSP H.264");
+    else if (src === "alpaca") parts.push("Alpaca");
+    else if (src === "pull") parts.push("Pull");
     if (expMs > 0) parts.push(`exp ${expMs}ms`);
     if (dlMs > 0) parts.push(`dl ${dlMs}ms`);
     if (encMs > 0) parts.push(`enc ${encMs}ms`);
     if (rawW > 0 && rawH > 0) {
-      const mb = rawBytes > 0 ? ` (${(rawBytes / (1024 * 1024)).toFixed(1)} MB)` : "";
-      parts.push(`${rawW}×${rawH}${mb}`);
+      const sz = rawBytes > 0 ? (rawBytes >= 1048576 ? ` ${(rawBytes / 1048576).toFixed(1)}MB` : ` ${Math.round(rawBytes / 1024)}KB`) : "";
+      parts.push(`${rawW}×${rawH}${sz}`);
     }
     if (fastRo) parts.push("fastRO");
+    if (rtspHint) parts.push(rtspHint);
     if (!parts.length) parts.push(`${totalMs}ms`);
     el.textContent = parts.join(" · ");
+    el.title = el.textContent;
+  }
+
+  function indexOfBytes(buf, pat, from = 0) {
+    outer: for (let i = from; i <= buf.length - pat.length; i++) {
+      for (let j = 0; j < pat.length; j++) {
+        if (buf[i + j] !== pat[j]) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  function concatBytes(a, b) {
+    if (!a.length) return b;
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a, 0);
+    out.set(b, a.length);
+    return out;
+  }
+
+  function parsePartHeaders(text) {
+    const map = {};
+    for (const line of text.split(/\r?\n/)) {
+      const idx = line.indexOf(":");
+      if (idx > 0) map[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+    }
+    return map;
+  }
+
+  async function renderFastFrameBlob(id, blob, getHdr, dtMs) {
+    const cs = state.cams[id];
+    let drawable = null;
+    if (typeof createImageBitmap === "function") {
+      try { drawable = await createImageBitmap(blob); } catch { drawable = null; }
+    }
+    if (drawable) {
+      const prevOld = cs.prevImageObj;
+      cs.prevImageObj = cs.imageObj;
+      cs.imageObj = drawable;
+      if (prevOld && prevOld !== cs.imageObj && typeof prevOld.close === "function") {
+        try { prevOld.close(); } catch {}
+      }
+    } else {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = url;
+      });
+      cs.prevImageObj = cs.imageObj;
+      cs.imageObj = img;
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }
+    cs.frameLoaded = true;
+    const empty = $(`preview-empty-${id}`);
+    if (empty) empty.hidden = true;
+    const ov = $(`preview-overlay-${id}`);
+    if (ov) ov.hidden = true;
+    const src = (getHdr("x-source") || "").toLowerCase();
+    const hdrFrameMs = Number(getHdr("x-frame-ms") || 0);
+    const effMs = Math.max(1, Math.round(dtMs || hdrFrameMs || 1));
+    cs.lastFrameMs = effMs;
+    cs.fps = cs.fps ? cs.fps * 0.6 + (1000 / effMs) * 0.4 : 1000 / effMs;
+    updateFpsChip(id, cs.fps, effMs, src);
+    updateFastDiagFromHeaders(id, getHdr, effMs);
+    const alertHdr = getHdr("x-cloud-alert");
+    const alertEl = $("cloud-alert-banner");
+    if (alertEl && id === 1) alertEl.hidden = alertHdr !== "1";
+    drawPreviewCanvas(id);
+  }
+
+  function buildFastQuery(id) {
+    const cs = state.cams[id];
+    const source = cs.fastSource || "auto";
+    const exp = Math.min(2.0, Math.max(0.02, Number(cs.fastExp || 0.05)));
+    const gain = Number(cs.gain || 140);
+    const bin = Number(cs.fastBin || 4);
+    const roi = Number(cs.fastRoi || 1);
+    const maxDim = Number(cs.fastMaxDim || (id === 1 ? 480 : 640));
+    return new URLSearchParams({
+      cam: String(id),
+      source,
+      expose: source === "pull" ? "0" : "1",
+      exp: String(exp),
+      gain: String(gain),
+      bin: String(bin),
+      roi: String(roi),
+      maxDim: String(maxDim),
+      quality: maxDim <= 480 ? "66" : "70",
+    });
+  }
+
+  async function runFastMjpegStream(id, signal) {
+    const cs = state.cams[id];
+    const qs = buildFastQuery(id);
+    const resp = await fetch(`/api/camera/stream.mjpeg?${qs.toString()}`, { cache: "no-store", signal });
+    const ct = (resp.headers.get("content-type") || "").toLowerCase();
+    if (!resp.ok || !ct.includes("multipart") || !resp.body || typeof resp.body.getReader !== "function") {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (j?.error) errMsg = j.error;
+      } catch {}
+      const err = new Error(errMsg);
+      err.status = resp.status;
+      err.noFallback = cs.fastSource === "rtsp" && resp.status === 503;
+      throw err;
+    }
+
+    const bMatch = /boundary=([^;\s]+)/i.exec(ct);
+    const boundaryStr = `--${(bMatch ? bMatch[1] : "s30frame").replace(/^["']|["']$/g, "")}`;
+    const enc = new TextEncoder();
+    const dec = new TextDecoder("ascii");
+    const boundaryBytes = enc.encode(boundaryStr);
+    const headerSep = new Uint8Array([13, 10, 13, 10]);
+    const reader = resp.body.getReader();
+    let acc = new Uint8Array(0);
+    let lastDrawMs = performance.now();
+
+    while (cs.fastLoop && state.attached && !signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.length) acc = concatBytes(acc, value);
+
+      while (true) {
+        const bIdx = indexOfBytes(acc, boundaryBytes, 0);
+        if (bIdx < 0) break;
+        const hdrStart = bIdx + boundaryBytes.length;
+        // Skip optional leading CRLF after boundary
+        let p = hdrStart;
+        if (p + 1 < acc.length && acc[p] === 13 && acc[p + 1] === 10) p += 2;
+        else if (p < acc.length && acc[p] === 10) p += 1;
+        const hEnd = indexOfBytes(acc, headerSep, p);
+        if (hEnd < 0) break;
+        const hdrText = dec.decode(acc.subarray(p, hEnd));
+        const headers = parsePartHeaders(hdrText);
+        const bodyStart = hEnd + 4;
+        const cl = Number(headers["content-length"] || -1);
+        if (cl < 0) {
+          // Wait for next boundary if content-length missing
+          const nextB = indexOfBytes(acc, boundaryBytes, bodyStart);
+          if (nextB < 0) break;
+          const endTrim = nextB >= 2 && acc[nextB - 2] === 13 && acc[nextB - 1] === 10 ? nextB - 2 : nextB;
+          const jpgSlice = acc.slice(bodyStart, endTrim);
+          acc = acc.subarray(nextB);
+          if (jpgSlice.length > 0) {
+            const now = performance.now();
+            await renderFastFrameBlob(id, new Blob([jpgSlice], { type: "image/jpeg" }), (k) => headers[k] || "", now - lastDrawMs);
+            lastDrawMs = now;
+          }
+          continue;
+        }
+        if (acc.length < bodyStart + cl) break;
+        const jpgSlice = acc.slice(bodyStart, bodyStart + cl);
+        acc = acc.subarray(bodyStart + cl);
+        const now = performance.now();
+        await renderFastFrameBlob(id, new Blob([jpgSlice], { type: "image/jpeg" }), (k) => headers[k] || "", now - lastDrawMs);
+        lastDrawMs = now;
+      }
+      // Keep buffer bounded if stream ever desyncs
+      if (acc.length > 4 * 1024 * 1024) acc = new Uint8Array(0);
+    }
   }
 
   async function runFastLoop(id) {
     const cs = state.cams[id];
     if (cs.fastRunning) return;
     cs.fastRunning = true;
+    cs.fps = 0;
     const strip = $(`fast-ctrl-strip-${id}`);
     if (strip) strip.hidden = false;
+
     while (cs.fastLoop && state.attached) {
-      const t0 = performance.now();
+      const ac = typeof AbortController === "function" ? new AbortController() : null;
+      cs.fastAbort = ac;
+      let triedMjpeg = false;
       try {
-        const exp = Math.min(2.0, Math.max(0.02, Number(cs.fastExp || 0.1)));
-        const gain = Number(cs.gain || 140);
-        const bin = Number(cs.fastBin || 2);
-        const maxDim = Number(cs.fastMaxDim || (id === 1 ? 480 : 640));
-        const doExpose = cs.fastMode !== "pull" ? "1" : "0";
-        const qs = new URLSearchParams({
-          cam: String(id),
-          expose: doExpose,
-          exp: String(exp),
-          gain: String(gain),
-          bin: String(bin),
-          maxDim: String(maxDim),
-          quality: maxDim <= 480 ? "68" : "72",
-        });
-        const resp = await fetch(`/api/camera/fast.jpg?${qs.toString()}`, { cache: "no-store" });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const blob = await resp.blob();
-        let drawable = null;
-        if (typeof createImageBitmap === "function") {
-          try { drawable = await createImageBitmap(blob); } catch { drawable = null; }
+        triedMjpeg = true;
+        await runFastMjpegStream(id, ac?.signal);
+        if (!cs.fastLoop || ac?.signal?.aborted) {
+          if (!cs.fastLoop) break;
+          continue;
         }
-        if (drawable) {
-          const prevOld = cs.prevImageObj;
-          cs.prevImageObj = cs.imageObj;
-          cs.imageObj = drawable;
-          if (prevOld && prevOld !== cs.imageObj && typeof prevOld.close === "function") {
-            try { prevOld.close(); } catch {}
-          }
-        } else {
-          const url = URL.createObjectURL(blob);
-          const img = new Image();
-          await new Promise((resolve, reject) => {
-            img.onload = resolve;
-            img.onerror = reject;
-            img.src = url;
-          });
-          cs.prevImageObj = cs.imageObj;
-          cs.imageObj = img;
-          setTimeout(() => URL.revokeObjectURL(url), 4000);
-        }
-        cs.frameLoaded = true;
-        const empty = $(`preview-empty-${id}`);
-        if (empty) empty.hidden = true;
-        const ov = $(`preview-overlay-${id}`);
-        if (ov) ov.hidden = true;
-        const dtMs = Math.max(1, Math.round(performance.now() - t0));
-        cs.lastFrameMs = dtMs;
-        cs.fps = 1000 / dtMs;
-        updateFpsChip(id, cs.fps, dtMs);
-        updateFastDiag(id, resp, dtMs);
-        const alertHdr = resp.headers.get("X-Cloud-Alert");
-        const alertEl = $("cloud-alert-banner");
-        if (alertEl && id === 1) alertEl.hidden = alertHdr !== "1";
-        drawPreviewCanvas(id);
+        await new Promise((r) => setTimeout(r, 250));
       } catch (e) {
-        if (!cs.fastLoop) break;
+        if (!cs.fastLoop || e?.name === "AbortError") {
+          if (!cs.fastLoop) break;
+          continue;
+        }
         const diag = $(`fast-diag-${id}`);
-        if (diag) diag.textContent = `Retry: ${e.message || "stream error"}`;
-        await new Promise((r) => setTimeout(r, 380));
+        if (e.noFallback) {
+          if (diag) diag.textContent = e.message;
+          showToast(e.message, true);
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        // Fallback single-frame /api/camera/fast.jpg (also keeps older native APKs & mock audits working)
+        const t0 = performance.now();
+        try {
+          if (diag && triedMjpeg) diag.textContent = `Using single-frame fast.jpg (${e.message || "stream closed"})`;
+          const qs = buildFastQuery(id);
+          const resp = await fetch(`/api/camera/fast.jpg?${qs.toString()}`, { cache: "no-store", signal: ac?.signal });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          const dtMs = Math.max(1, Math.round(performance.now() - t0));
+          await renderFastFrameBlob(id, blob, (k) => resp.headers.get(k) || "", dtMs);
+        } catch (fe) {
+          if (!cs.fastLoop || fe?.name === "AbortError") {
+            if (!cs.fastLoop) break;
+            continue;
+          }
+          if (diag) diag.textContent = `Retry: ${fe.message || "stream error"}`;
+          await new Promise((r) => setTimeout(r, 380));
+        }
+      } finally {
+        if (cs.fastAbort === ac) cs.fastAbort = null;
       }
     }
     cs.fastRunning = false;
+    cs.fastAbort = null;
     if (!cs.fastLoop) {
       updateFpsChip(id, 0, 0);
       if (strip) strip.hidden = true;
     }
+  }
+
+  function restartFastIfRunning(id) {
+    const cs = state.cams[id];
+    if (!cs?.fastLoop) return;
+    cs.fps = 0;
+    try { cs.fastAbort?.abort(); } catch {}
+    apiPost("/api/fast/stop", { cam: id }).catch(() => {});
   }
 
   for (const sel of document.querySelectorAll("[data-fast-opt]")) {
@@ -571,10 +740,15 @@
       const key = sel.dataset.fastOpt;
       const cs = state.cams[id];
       if (!cs) return;
-      if (key === "exp") cs.fastExp = Number(e.target.value || 0.1);
-      else if (key === "bin") cs.fastBin = Number(e.target.value || 2);
+      if (key === "exp") cs.fastExp = Number(e.target.value || 0.05);
+      else if (key === "bin") cs.fastBin = Number(e.target.value || 4);
       else if (key === "maxDim") cs.fastMaxDim = Number(e.target.value || 640);
-      else if (key === "mode") cs.fastMode = e.target.value === "pull" ? "pull" : "expose";
+      else if (key === "roi") cs.fastRoi = Number(e.target.value || 1);
+      else if (key === "source" || key === "mode") {
+        cs.fastSource = e.target.value || "auto";
+        cs.fastMode = cs.fastSource === "pull" ? "pull" : "expose";
+      }
+      restartFastIfRunning(id);
     });
   }
 
@@ -587,20 +761,27 @@
       if (cs.fastLoop) {
         if (!state.attached) { cs.fastLoop = false; $("connect-dialog").showModal(); return; }
         cs.loop = false;
-        const expEl = $(`fast-exp-${id}`), binEl = $(`fast-bin-${id}`), resEl = $(`fast-res-${id}`), modeEl = $(`fast-mode-${id}`);
+        const expEl = $(`fast-exp-${id}`), binEl = $(`fast-bin-${id}`), resEl = $(`fast-res-${id}`), modeEl = $(`fast-mode-${id}`), roiEl = $(`fast-roi-${id}`);
         if (expEl) cs.fastExp = Number(expEl.value || cs.fastExp);
         if (binEl) cs.fastBin = Number(binEl.value || cs.fastBin);
         if (resEl) cs.fastMaxDim = Number(resEl.value || cs.fastMaxDim);
-        if (modeEl) cs.fastMode = modeEl.value === "pull" ? "pull" : "expose";
+        if (roiEl) cs.fastRoi = Number(roiEl.value || 1);
+        if (modeEl) {
+          cs.fastSource = modeEl.value || "auto";
+          cs.fastMode = cs.fastSource === "pull" ? "pull" : "expose";
+        }
         b.setAttribute("aria-pressed", "true");
         if (strip) strip.hidden = false;
         const ov = $(`preview-overlay-${id}`);
         if (ov) ov.hidden = true;
         syncCamStripLabels(id);
-        showToast(`⚡ Fast ${id === 1 ? "Cloud Watch" : "Live"} (${cs.fastMode === "pull" ? "Pull Only" : `${cs.fastExp}s`} · ${cs.fastBin}×${cs.fastBin} · ${cs.fastMaxDim}p)`);
+        const srcLbl = cs.fastSource === "auto" ? "Auto RTSP→Alpaca" : cs.fastSource.toUpperCase();
+        showToast(`⚡ Fast ${id === 1 ? "Wide" : "Tele"} (${srcLbl} · ${cs.fastExp}s · ${cs.fastBin}×${cs.fastBin})`);
         runFastLoop(id);
       } else {
         b.setAttribute("aria-pressed", "false");
+        try { cs.fastAbort?.abort(); } catch {}
+        apiPost("/api/fast/stop", { cam: id }).catch(() => {});
         if (strip) strip.hidden = true;
         updateFpsChip(id, 0, 0);
         showToast(`Fast ${id === 1 ? "Wide" : "Tele"} stream stopped.`);
@@ -855,26 +1036,119 @@
     return state.mosaicPanels.find((p) => p.id === state.selectedPanelId) || state.mosaicPanels[0];
   }
 
+  function getBaseFrameCoords() {
+    if (typeof state.targetRa === "number" && typeof state.targetDec === "number" && Number.isFinite(state.targetRa) && Number.isFinite(state.targetDec)) {
+      return { ra: state.targetRa, dec: state.targetDec, source: state.targetName || "Target" };
+    }
+    const tel = state.latestStatus?.telescope;
+    if (tel?.connected && typeof tel.ra === "number" && typeof tel.dec === "number") {
+      return { ra: tel.ra, dec: tel.dec, source: "Mount" };
+    }
+    const raIn = parseFloat($("goto-ra")?.value);
+    const decIn = parseFloat($("goto-dec")?.value);
+    if (Number.isFinite(raIn) && Number.isFinite(decIn)) {
+      return { ra: raIn, dec: decIn, source: "GoTo" };
+    }
+    return null;
+  }
+
+  function offsetCoords(base, dxMin, dyMin) {
+    if (!base) return null;
+    const dec = Math.max(-89.9, Math.min(89.9, base.dec + dyMin / 60));
+    const cosDec = Math.max(0.08, Math.cos((dec * Math.PI) / 180));
+    // Preview canvas has E left, W right -> moving center right (+dxMin) decreases RA
+    const ra = ((base.ra - dxMin / (60 * 15 * cosDec)) % 24 + 24) % 24;
+    return { ra, dec };
+  }
+
+  function fmtRaShort(raHours) {
+    const h = Math.floor(raHours);
+    const m = Math.round((raHours - h) * 60);
+    return `${String(h).padStart(2, "0")}h${String(m % 60).padStart(2, "0")}m`;
+  }
+
   function renderMosaicPanelChips() {
     const wrap = $("mosaic-panel-chips");
-    if (!wrap) return;
-    wrap.innerHTML = "";
+    if (wrap) {
+      wrap.innerHTML = "";
+      for (const p of state.mosaicPanels) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "panel-chip";
+        btn.setAttribute("aria-pressed", String(p.id === state.selectedPanelId));
+        btn.textContent = p.label;
+        btn.addEventListener("click", () => {
+          state.selectedPanelId = p.id;
+          syncSelectedPanelUI();
+          renderMosaicPanelChips();
+          drawFramingDialogCanvas();
+          drawPreviewCanvas(0); drawPreviewCanvas(1);
+        });
+        wrap.appendChild(btn);
+      }
+    }
+    renderMosaicPanelList();
+    syncSelectedPanelUI();
+  }
+
+  function renderMosaicPanelList() {
+    const list = $("frame-panel-list");
+    if (!list) return;
+    list.innerHTML = "";
+    const base = getBaseFrameCoords();
     for (const p of state.mosaicPanels) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "panel-chip";
-      btn.setAttribute("aria-pressed", String(p.id === state.selectedPanelId));
-      btn.textContent = p.label;
-      btn.addEventListener("click", () => {
+      const row = document.createElement("div");
+      row.className = `panel-list-row${p.id === state.selectedPanelId ? " is-selected" : ""}`;
+      const coords = offsetCoords(base, state.frameOffsetX + p.dxMin, state.frameOffsetY + p.dyMin);
+      const meta = document.createElement("div");
+      meta.className = "panel-list-meta";
+      const title = document.createElement("strong");
+      title.textContent = `${p.label} · PA ${p.rotDeg || 0}°`;
+      const sub = document.createElement("span");
+      sub.className = "mono";
+      sub.textContent = coords
+        ? `RA ${fmtRaShort(coords.ra)} · Dec ${coords.dec >= 0 ? "+" : ""}${coords.dec.toFixed(2)}°`
+        : `ΔX ${p.dxMin >= 0 ? "+" : ""}${p.dxMin.toFixed(0)}′ · ΔY ${p.dyMin >= 0 ? "+" : ""}${p.dyMin.toFixed(0)}′`;
+      meta.append(title, sub);
+
+      const actions = document.createElement("div");
+      actions.className = "panel-list-actions";
+      const btnGo = document.createElement("button");
+      btnGo.type = "button";
+      btnGo.className = "btn btn-surface btn-sm";
+      btnGo.textContent = "GoTo";
+      btnGo.addEventListener("click", () => {
         state.selectedPanelId = p.id;
-        syncSelectedPanelUI();
         renderMosaicPanelChips();
         drawFramingDialogCanvas();
-        drawPreviewCanvas(0); drawPreviewCanvas(1);
+        const c = offsetCoords(getBaseFrameCoords(), state.frameOffsetX + p.dxMin, state.frameOffsetY + p.dyMin);
+        if (!c) { showToast("Pick a target or connect mount first to GoTo panel.", true); return; }
+        $("goto-ra").value = c.ra.toFixed(4);
+        $("goto-dec").value = c.dec.toFixed(4);
+        sendGoTo(c.ra, c.dec, `${state.targetName || "Mosaic"} ${p.label}`);
       });
-      wrap.appendChild(btn);
+      const btnShoot = document.createElement("button");
+      btnShoot.type = "button";
+      btnShoot.className = "btn btn-primary btn-sm";
+      btnShoot.textContent = "Shoot";
+      btnShoot.addEventListener("click", async () => {
+        if (!state.attached) { showToast("Connect to Seestar first.", true); return; }
+        state.selectedPanelId = p.id;
+        renderMosaicPanelChips();
+        drawFramingDialogCanvas();
+        const c = offsetCoords(getBaseFrameCoords(), state.frameOffsetX + p.dxMin, state.frameOffsetY + p.dyMin);
+        if (c) {
+          $("goto-ra").value = c.ra.toFixed(4);
+          $("goto-dec").value = c.dec.toFixed(4);
+          await sendGoTo(c.ra, c.dec, `${state.targetName || "Mosaic"} ${p.label}`);
+        }
+        $("framing-dialog").close();
+        triggerExposure(0);
+      });
+      actions.append(btnGo, btnShoot);
+      row.append(meta, actions);
+      list.appendChild(row);
     }
-    syncSelectedPanelUI();
   }
 
   function syncSelectedPanelUI() {
@@ -935,10 +1209,10 @@
     if (minEl && document.activeElement !== minEl) minEl.value = String(state.targetMinArcmin || 0);
     syncSelectedPanelUI();
     updateMosaicSummary();
+    renderMosaicPanelList();
   }
 
   function framingMosaicScale(camId, w, h) {
-    // Fit entire arbitrary mosaic comfortably in the preview canvas (or true scale on Wide sensor)
     if (camId === 1) return { pxPerMinX: w / (63 * 60), pxPerMinY: h / (35 * 60) };
     let spanW = 276, spanH = 156;
     if (state.mosaicPanels.length > 1) {
@@ -964,7 +1238,7 @@
     const night = isNightVision();
     const cs = state.cams[camId];
     const srcImg = cs?.showPrev && cs?.prevImageObj ? cs.prevImageObj : cs?.imageObj;
-    const useMosaicScale = state.frameTab === "mosaic" || state.mosaicPanels.length > 1;
+    const useMosaicScale = state.frameTab === "mosaic";
     const fov = sensorFovArcmin(camId);
     const sc = useMosaicScale ? framingMosaicScale(camId, w, h) : { pxPerMinX: w / fov.w, pxPerMinY: h / fov.h };
 
@@ -1001,11 +1275,11 @@
     const mode = state.overlayMode;
     const paRad = ((state.framePaDeg || 0) * Math.PI) / 180;
 
-    // Composition guides
+    // Composition & reticle overlays matching live preview modes
     ctx.save();
-    if (!useMosaicScale && (mode === "thirds" || mode === "all" || mode === "off")) {
-      ctx.strokeStyle = night ? "rgba(255,90,90,0.28)" : "rgba(148,163,184,0.28)";
-      ctx.lineWidth = 1;
+    if (!useMosaicScale && mode === "thirds") {
+      ctx.strokeStyle = night ? "rgba(255,90,90,0.38)" : "rgba(148,163,184,0.40)";
+      ctx.lineWidth = 1.1;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.moveTo(w / 3, 0); ctx.lineTo(w / 3, h);
@@ -1017,7 +1291,7 @@
     }
     if (!useMosaicScale && mode === "golden") {
       const g1 = 0.382, g2 = 0.618;
-      ctx.strokeStyle = night ? "rgba(255,140,80,0.5)" : "rgba(250,204,21,0.5)";
+      ctx.strokeStyle = night ? "rgba(255,140,80,0.52)" : "rgba(250,204,21,0.52)";
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(w * g1, 0); ctx.lineTo(w * g1, h);
@@ -1026,22 +1300,51 @@
       ctx.moveTo(0, h * g2); ctx.lineTo(w, h * g2);
       ctx.stroke();
     }
-    // Center crosshair
-    ctx.strokeStyle = night ? "rgba(255,95,95,0.5)" : "rgba(56,189,248,0.5)";
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(cx - 14, cy); ctx.lineTo(cx - 4, cy);
-    ctx.moveTo(cx + 4, cy); ctx.lineTo(cx + 14, cy);
-    ctx.moveTo(cx, cy - 14); ctx.lineTo(cx, cy - 4);
-    ctx.moveTo(cx, cy + 4); ctx.lineTo(cx, cy + 14);
-    ctx.stroke();
+    if (!useMosaicScale && (mode === "cross" || mode === "bullseye" || mode === "all")) {
+      ctx.strokeStyle = night ? "rgba(255,95,95,0.68)" : "rgba(56,189,248,0.68)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(cx - 34, cy); ctx.lineTo(cx - 8, cy);
+      ctx.moveTo(cx + 8, cy); ctx.lineTo(cx + 34, cy);
+      ctx.moveTo(cx, cy - 34); ctx.lineTo(cx, cy - 8);
+      ctx.moveTo(cx, cy + 8); ctx.lineTo(cx, cy + 34);
+      ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, 15, 0, Math.PI * 2); ctx.stroke();
+    } else {
+      // Subtle center reference crosshair
+      ctx.strokeStyle = night ? "rgba(255,95,95,0.38)" : "rgba(56,189,248,0.38)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx - 12, cy); ctx.lineTo(cx - 4, cy);
+      ctx.moveTo(cx + 4, cy); ctx.lineTo(cx + 12, cy);
+      ctx.moveTo(cx, cy - 12); ctx.lineTo(cx, cy - 4);
+      ctx.moveTo(cx, cy + 4); ctx.lineTo(cx, cy + 12);
+      ctx.stroke();
+    }
+    if (!useMosaicScale && (mode === "bullseye" || mode === "all")) {
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = night ? "rgba(255,90,90,0.45)" : "rgba(56,189,248,0.45)";
+      ctx.beginPath(); ctx.arc(cx, cy, 58, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, 114, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (!useMosaicScale && mode === "all") {
+      ctx.strokeStyle = night ? "rgba(255,90,90,0.22)" : "rgba(148,163,184,0.22)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(w / 3, 0); ctx.lineTo(w / 3, h);
+      ctx.moveTo((2 * w) / 3, 0); ctx.lineTo((2 * w) / 3, h);
+      ctx.moveTo(0, h / 3); ctx.lineTo(w, h / 3);
+      ctx.moveTo(0, (2 * h) / 3); ctx.lineTo(w, (2 * h) / 3);
+      ctx.stroke();
+    }
 
-    // True-scale elliptical target footprint
+    // Target footprint OR always-visible draggable offset reticle!
+    const tx = cx + state.frameOffsetX * sc.pxPerMinX;
+    const ty = cy - state.frameOffsetY * sc.pxPerMinY;
     if (state.targetArcmin > 0) {
       const maj = state.targetArcmin;
       const min = state.targetMinArcmin > 0 ? state.targetMinArcmin : maj;
-      const tx = cx + state.frameOffsetX * sc.pxPerMinX;
-      const ty = cy - state.frameOffsetY * sc.pxPerMinY;
       const rx = Math.max(6, (maj * 0.5) * sc.pxPerMinX);
       const ry = Math.max(4, (min * 0.5) * sc.pxPerMinY);
       ctx.save();
@@ -1070,10 +1373,29 @@
       const lbl = `${state.targetName ? `${state.targetName} ` : ""}${maj}′${min !== maj ? `×${min}′` : ""}`;
       ctx.fillText(lbl, 0, -ry - 6);
       ctx.restore();
+    } else if (!useMosaicScale) {
+      // Draggable diamond reticle even when no target preset is selected
+      const hasOff = Math.abs(tx - cx) > 2 || Math.abs(ty - cy) > 2;
+      ctx.save();
+      if (hasOff) {
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = night ? "rgba(255,140,120,0.7)" : "rgba(250,204,21,0.72)";
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.translate(tx, ty);
+      ctx.rotate(paRad);
+      ctx.strokeStyle = hasOff ? (night ? "#ff9090" : "#facc15") : (night ? "rgba(255,115,115,0.68)" : "rgba(250,204,21,0.65)");
+      ctx.lineWidth = hasOff ? 2.2 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -10); ctx.lineTo(10, 0); ctx.lineTo(0, 10); ctx.lineTo(-10, 0); ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
     }
 
-    // Draw arbitrary per-panel mosaic rectangles!
-    if (useMosaicScale && state.mosaicPanels.length > 0) {
+    // Draw arbitrary per-panel mosaic rectangles in Mosaic tab OR when mosaic/all guide selected
+    const showPanelsInDialog = useMosaicScale || mode === "mosaic" || (mode === "all" && state.mosaicPanels.length > 1);
+    if (showPanelsInDialog && state.mosaicPanels.length > 0) {
       const pw = Math.max(20, 276 * sc.pxPerMinX);
       const ph = Math.max(12, 156 * sc.pxPerMinY);
       for (const p of state.mosaicPanels) {
@@ -1099,7 +1421,7 @@
         ctx.fillText(p.label, 0, 0);
         ctx.restore();
       }
-    } else if (camId === 1) {
+    } else if (camId === 1 && (mode === "telebox" || mode === "all" || mode === "off")) {
       const bw = w * (4.6 / 63), bh = h * (2.6 / 35);
       ctx.save();
       ctx.translate(cx, cy);
@@ -1136,6 +1458,8 @@
     $("btn-frame-tab-mosaic")?.setAttribute("aria-pressed", String(state.frameTab === "mosaic"));
     if ($("frame-panel-comp")) $("frame-panel-comp").hidden = state.frameTab !== "comp";
     if ($("frame-panel-mosaic")) $("frame-panel-mosaic").hidden = state.frameTab !== "mosaic";
+    const hint = $("frame-canvas-hint");
+    if (hint) hint.textContent = state.frameTab === "mosaic" ? "Drag any panel to frame" : "Drag target or reticle to offset";
     if (state.frameTab === "mosaic" && state.mosaicPanels.length === 0) buildGridPanels(state.mosaicGrid || "2x1");
     renderMosaicPanelChips();
     updateFramingReadouts();
@@ -1145,12 +1469,16 @@
   function loadTargetIntoFraming(item, openDialog = false) {
     populateFrameTargetSelect();
     state.targetName = item.code || item.name || "";
+    state.targetRa = typeof item.ra === "number" ? item.ra : null;
+    state.targetDec = typeof item.dec === "number" ? item.dec : null;
     state.targetArcmin = Number(item.maj || 0);
     state.targetMinArcmin = Number(item.min || item.maj || 0);
     state.targetCatalogPa = Number(item.pa || 0);
     state.framePaDeg = state.targetCatalogPa;
     state.frameOffsetX = 0;
     state.frameOffsetY = 0;
+    if (state.targetRa != null && $("goto-ra")) $("goto-ra").value = state.targetRa.toFixed(4);
+    if (state.targetDec != null && $("goto-dec")) $("goto-dec").value = state.targetDec.toFixed(4);
     if ($("frame-target-size")) $("frame-target-size").value = item.code || "0";
     if ($("frame-pa")) $("frame-pa").value = String(state.framePaDeg);
     if ($("out-frame-pa")) $("out-frame-pa").textContent = `${state.framePaDeg}°`;
@@ -1162,6 +1490,7 @@
     drawPreviewCanvas(0); drawPreviewCanvas(1);
     if (openDialog) {
       refreshFrameClearance();
+      setFrameTab(state.frameTab);
       $("framing-dialog").showModal();
     }
     drawFramingDialogCanvas();
@@ -1183,8 +1512,7 @@
     populateFrameTargetSelect();
     refreshFrameClearance();
     if (!state.mosaicPanels.length) buildGridPanels(state.mosaicGrid || "1x1");
-    renderMosaicPanelChips();
-    updateFramingReadouts();
+    setFrameTab(state.frameTab);
     $("framing-dialog").showModal();
     drawFramingDialogCanvas();
   });
@@ -1194,8 +1522,20 @@
     $("stretch-drawer").scrollIntoView({ behavior: "smooth", block: "nearest" });
   });
   $("btn-frame-sky").addEventListener("click", () => { $("framing-dialog").close(); launchSkyApp(); });
+  $("btn-frame-goto")?.addEventListener("click", () => {
+    const base = getBaseFrameCoords();
+    const selP = state.frameTab === "mosaic" ? selectedMosaicPanel() : null;
+    const dx = state.frameOffsetX + (selP ? selP.dxMin : 0);
+    const dy = state.frameOffsetY + (selP ? selP.dyMin : 0);
+    const c = offsetCoords(base, dx, dy);
+    if (!c) { showToast("Select a target or connect mount first to GoTo frame.", true); return; }
+    $("goto-ra").value = c.ra.toFixed(4);
+    $("goto-dec").value = c.dec.toFixed(4);
+    const lbl = selP ? `${state.targetName || "Frame"} ${selP.label}` : (state.targetName || "Framed target");
+    sendGoTo(c.ra, c.dec, lbl);
+  });
 
-  // Interactive Drag: drag ANY individual panel in Mosaic mode, OR drag target in Single Frame mode!
+  // Interactive Drag: rotation-aware panel hit-test in Mosaic tab, OR target/reticle offset in Single Frame tab!
   let frameDrag = false;
   let frameDragMode = "target";
   let frameDragStart = null;
@@ -1203,7 +1543,7 @@
   if (fpc) {
     fpc.addEventListener("pointerdown", (ev) => {
       const r = fpc.getBoundingClientRect();
-      const useMos = state.frameTab === "mosaic" || state.mosaicPanels.length > 1;
+      const useMos = state.frameTab === "mosaic";
       const sc = useMos ? framingMosaicScale(state.frameSensorCam, fpc.width, fpc.height) : { pxPerMinX: fpc.width / sensorFovArcmin(state.frameSensorCam).w, pxPerMinY: fpc.height / sensorFovArcmin(state.frameSensorCam).h };
       const mx = ((ev.clientX - r.left) / r.width) * fpc.width;
       const my = ((ev.clientY - r.top) / r.height) * fpc.height;
@@ -1217,8 +1557,12 @@
         for (const p of state.mosaicPanels) {
           const px = cx + p.dxMin * sc.pxPerMinX;
           const py = cy - p.dyMin * sc.pxPerMinY;
-          const d = Math.hypot(mx - px, my - py);
-          if (Math.abs(mx - px) <= hw + 10 && Math.abs(my - py) <= hh + 10 && d < bestDist) {
+          const ang = -((p.rotDeg || 0) * Math.PI) / 180;
+          const dx = mx - px, dy = my - py;
+          const rx = dx * Math.cos(ang) - dy * Math.sin(ang);
+          const ry = dx * Math.sin(ang) + dy * Math.cos(ang);
+          const d = Math.hypot(dx, dy);
+          if (Math.abs(rx) <= hw + 10 && Math.abs(ry) <= hh + 10 && d < bestDist) {
             bestDist = d;
             hit = p;
           }
@@ -1331,6 +1675,7 @@
     p.rotDeg = Number(e.target.value || 0);
     state.mosaicCustomLayout = true;
     syncSelectedPanelUI();
+    renderMosaicPanelList();
     drawFramingDialogCanvas(); drawPreviewCanvas(0); drawPreviewCanvas(1);
   });
   $("frame-overlap")?.addEventListener("input", (e) => {
@@ -1363,15 +1708,20 @@
   $("frame-target-size")?.addEventListener("change", (e) => {
     const val = e.target.value;
     if (val === "0") {
-      state.targetName = ""; state.targetArcmin = 0; state.targetMinArcmin = 0; state.targetCatalogPa = 0;
+      state.targetName = ""; state.targetRa = null; state.targetDec = null;
+      state.targetArcmin = 0; state.targetMinArcmin = 0; state.targetCatalogPa = 0;
     } else {
       const hit = CATALOG.find((it) => it.code === val);
       if (hit) {
         state.targetName = hit.code;
+        state.targetRa = hit.ra;
+        state.targetDec = hit.dec;
         state.targetArcmin = hit.maj;
         state.targetMinArcmin = hit.min || hit.maj;
         state.targetCatalogPa = hit.pa || 0;
         state.framePaDeg = state.targetCatalogPa;
+        if ($("goto-ra")) $("goto-ra").value = hit.ra.toFixed(4);
+        if ($("goto-dec")) $("goto-dec").value = hit.dec.toFixed(4);
         if ($("frame-pa")) $("frame-pa").value = String(state.framePaDeg);
         if ($("out-frame-pa")) $("out-frame-pa").textContent = `${state.framePaDeg}°`;
       }
@@ -1444,28 +1794,42 @@
   $("btn-nudge-marker")?.addEventListener("click", async () => {
     const m = state.frameMarker;
     if (!m) return;
+    if (!state.attached) { showToast("Connect to Seestar first to nudge mount.", true); return; }
     try {
       const rateAz = Math.sign(m.dAz) * Math.min(4.0, Math.max(0.25, Math.abs(m.dAz) / 2.0));
       const rateAlt = Math.sign(m.dAlt) * Math.min(4.0, Math.max(0.25, Math.abs(m.dAlt) / 2.0));
-      if (Math.abs(m.dAz) > 0.1) await apiPost("/api/telescope/moveaxis", { axis: 0, rate: Number(rateAz.toFixed(2)) });
-      setTimeout(() => apiPost("/api/telescope/moveaxis", { axis: 0, rate: 0 }).catch(() => {}), 850);
-      if (Math.abs(m.dAlt) > 0.1) await apiPost("/api/telescope/moveaxis", { axis: 1, rate: Number(rateAlt.toFixed(2)) });
-      setTimeout(() => apiPost("/api/telescope/moveaxis", { axis: 1, rate: 0 }).catch(() => {}), 850);
+      if (Math.abs(m.dAz) > 0.1) {
+        await apiPost("/api/telescope/moveaxis", { axis: 0, rate: Number(rateAz.toFixed(2)) });
+        setTimeout(() => apiPost("/api/telescope/moveaxis", { axis: 0, rate: 0 }).catch(() => {}), 850);
+      }
+      if (Math.abs(m.dAlt) > 0.1) {
+        await apiPost("/api/telescope/moveaxis", { axis: 1, rate: Number(rateAlt.toFixed(2)) });
+        setTimeout(() => apiPost("/api/telescope/moveaxis", { axis: 1, rate: 0 }).catch(() => {}), 850);
+      }
       showToast(`Nudging toward marker (ΔAz ${m.dAz.toFixed(1)}°, ΔAlt ${m.dAlt.toFixed(1)}°)`);
     } catch (e) { showToast(e.message, true); }
   });
+  let nudgeStopTimer = null;
   for (const pad of document.querySelectorAll(".frame-pad[data-axis]")) {
     pad.addEventListener("click", async () => {
+      if (!state.attached) { showToast("Connect to Seestar first to nudge mount.", true); return; }
+      const axis = Number(pad.dataset.axis);
+      const rate = Number($("frame-slew-rate").value || 0.5) * Number(pad.dataset.sign);
       try {
-        await apiPost("/api/telescope/moveaxis", {
-          axis: Number(pad.dataset.axis),
-          rate: Number($("frame-slew-rate").value || 0.5) * Number(pad.dataset.sign),
-        });
+        clearTimeout(nudgeStopTimer);
+        await apiPost("/api/telescope/moveaxis", { axis, rate });
+        nudgeStopTimer = setTimeout(() => {
+          apiPost("/api/telescope/moveaxis", { axis, rate: 0 }).catch(() => {});
+        }, 600);
         schedulePoll(200);
       } catch (err) { showToast(err.message, true); }
     });
   }
-  $("btn-frame-stop").addEventListener("click", () => apiPost("/api/telescope/abort").catch(() => {}));
+  $("btn-frame-stop").addEventListener("click", () => {
+    clearTimeout(nudgeStopTimer);
+    if (!state.attached) { showToast("Connect to Seestar first.", true); return; }
+    apiPost("/api/telescope/abort").catch(() => {});
+  });
 
   // ---- Camera Layout & Preview ----
   function setViewMode(mode) {
@@ -1612,7 +1976,7 @@
     const night = isNightVision();
     const paRad = ((state.framePaDeg || 0) * Math.PI) / 180;
     const showTeleBox = (mode === "telebox" || mode === "all") && id === 1;
-    const showMosaic = (mode === "mosaic" || mode === "all") && state.mosaicGrid !== "1x1";
+    const showMosaic = (mode === "mosaic" || mode === "all") && (state.mosaicGrid !== "1x1" || state.mosaicPanels.length > 1);
     const showCross = mode === "cross" || mode === "bullseye" || mode === "all";
     const showBullseye = mode === "bullseye";
     const showThirds = mode === "thirds";
@@ -2464,7 +2828,7 @@
     try {
       const anyFast = Boolean(state.cams[0].fastLoop || state.cams[1].fastLoop);
       const anyExpActive = Boolean(state.cams[0].exposing || state.cams[1].exposing || state.cams[0].busy || state.cams[1].busy);
-      const useLite = anyFast && !anyExpActive && (Date.now() - state.lastFullStatusMs < 5000);
+      const useLite = anyFast && !anyExpActive;
       const snap = await apiGet(useLite ? "/api/status?lite=1" : "/api/status");
       if (!useLite) state.lastFullStatusMs = Date.now();
       state.latestStatus = snap;
@@ -2690,7 +3054,12 @@
     const host = state.hostLabel || "", port = Number($("input-port").value || 32323);
     const lat = typeof tel?.siteLatitude === "number" ? tel.siteLatitude : Number($("site-lat").value || 37.7749);
     const lon = typeof tel?.siteLongitude === "number" ? tel.siteLongitude : Number($("site-lon").value || -122.4194);
-    const ra = typeof tel?.ra === "number" ? tel.ra : NaN, dec = typeof tel?.dec === "number" ? tel.dec : NaN;
+    let ra = typeof tel?.ra === "number" ? tel.ra : NaN;
+    let dec = typeof tel?.dec === "number" ? tel.dec : NaN;
+    if (typeof state.targetRa === "number" && typeof state.targetDec === "number") {
+      const c = offsetCoords({ ra: state.targetRa, dec: state.targetDec }, state.frameOffsetX, state.frameOffsetY);
+      if (c) { ra = c.ra; dec = c.dec; }
+    }
     if (window.AndroidBridge?.openSkyApp) window.AndroidBridge.openSkyApp(host, port, lat, lon, ra, dec, isNightVision());
     else showToast("Install S30 Pro Sky APK on your phone to open the star map.", true);
   }

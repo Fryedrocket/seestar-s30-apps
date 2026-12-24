@@ -781,6 +781,275 @@ class AlpacaClient(
         }
     }
 
+    private val sensorSizeCache = ConcurrentHashMap<Int, Pair<Int, Int>>()
+    private val fastChannels = ConcurrentHashMap<Int, FastAlpacaChannel>()
+
+    fun querySensorSize(deviceNum: Int): Pair<Int, Int>? {
+        sensorSizeCache[deviceNum]?.let { return it }
+        val w = (safeGet("camera", deviceNum, "cameraxsize", null) as? Number)?.toInt() ?: return null
+        val h = (safeGet("camera", deviceNum, "cameraysize", null) as? Number)?.toInt() ?: return null
+        if (w <= 0 || h <= 0) return null
+        val pair = w to h
+        sensorSizeCache[deviceNum] = pair
+        return pair
+    }
+
+    fun applySubframeRoi(deviceNum: Int, roiFraction: Double, bin: Int): Boolean {
+        val sz = querySensorSize(deviceNum) ?: return false
+        val effBin = maxOf(1, bin)
+        val fullBinW = maxOf(2, sz.first / effBin)
+        val fullBinH = maxOf(2, sz.second / effBin)
+        if (roiFraction >= 0.99) {
+            return resetSubframe(deviceNum, bin = effBin)
+        }
+        val frac = roiFraction.coerceIn(0.2, 0.95)
+        // Align ROI to even pixels (Bayer-safe)
+        val numX = maxOf(64, (fullBinW * frac).toInt() and -2).coerceAtMost(fullBinW)
+        val numY = maxOf(64, (fullBinH * frac).toInt() and -2).coerceAtMost(fullBinH)
+        val startX = ((fullBinW - numX) / 2) and -2
+        val startY = ((fullBinH - numY) / 2) and -2
+        return try {
+            devicePut("camera", deviceNum, "startx", mapOf("StartX" to startX))
+            devicePut("camera", deviceNum, "starty", mapOf("StartY" to startY))
+            devicePut("camera", deviceNum, "numx", mapOf("NumX" to numX))
+            devicePut("camera", deviceNum, "numy", mapOf("NumY" to numY))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun resetSubframe(deviceNum: Int, bin: Int = 1): Boolean {
+        val sz = querySensorSize(deviceNum) ?: return false
+        val effBin = maxOf(1, bin)
+        val fullBinW = maxOf(2, sz.first / effBin)
+        val fullBinH = maxOf(2, sz.second / effBin)
+        return try {
+            devicePut("camera", deviceNum, "startx", mapOf("StartX" to 0))
+            devicePut("camera", deviceNum, "starty", mapOf("StartY" to 0))
+            devicePut("camera", deviceNum, "numx", mapOf("NumX" to fullBinW))
+            devicePut("camera", deviceNum, "numy", mapOf("NumY" to fullBinH))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun fastChannelFor(deviceNum: Int): FastAlpacaChannel =
+        fastChannels.computeIfAbsent(deviceNum) { FastAlpacaChannel(host, port, clientId, txSeq, wifiNetwork) }
+
+    fun closeFastChannels() {
+        for (ch in fastChannels.values) {
+            ch.close()
+        }
+        fastChannels.clear()
+    }
+
+    /**
+     * Scoped persistent HTTP/1.1 keep-alive socket used ONLY inside one camera's fast live-preview
+     * loop. Eliminates per-poll TCP handshakes and reuses the raw ImageBytes ByteArray scratch buffer
+     * to avoid 4–16 MB GC churn on every frame. Control requests stay on Connection: close.
+     */
+    class FastAlpacaChannel(
+        private val host: String,
+        private val port: Int,
+        private val clientId: Int,
+        private val txSeq: AtomicInteger,
+        private val wifiNetwork: Network?
+    ) {
+        private var socket: Socket? = null
+        private var inp: java.io.BufferedInputStream? = null
+        private var out: BufferedOutputStream? = null
+        private var scratchBuf = ByteArray(0)
+        private var keepAliveDead = false
+
+        @Synchronized
+        fun close() {
+            runCatching { socket?.close() }
+            socket = null
+            inp = null
+            out = null
+        }
+
+        private fun ensureConnected(timeoutMs: Int = 5000): Pair<java.io.BufferedInputStream, BufferedOutputStream> {
+            val s = socket
+            val i = inp
+            val o = out
+            if (s != null && i != null && o != null && !s.isClosed && s.isConnected) {
+                s.soTimeout = timeoutMs
+                return i to o
+            }
+            close()
+            val net = wifiNetwork
+            val ns = if (net != null && !isLoopbackHost(host)) {
+                runCatching { net.socketFactory.createSocket() }.getOrElse { Socket() }
+            } else {
+                Socket()
+            }
+            ns.tcpNoDelay = true
+            ns.soTimeout = timeoutMs
+            ns.receiveBufferSize = 512 * 1024
+            ns.connect(InetSocketAddress(host, port), 3000)
+            val ni = java.io.BufferedInputStream(ns.getInputStream(), 65536)
+            val no = BufferedOutputStream(ns.getOutputStream(), 4096)
+            socket = ns; inp = ni; out = no
+            return ni to no
+        }
+
+        private fun readAsciiLine(stream: java.io.BufferedInputStream): String? {
+            val sb = StringBuilder()
+            while (true) {
+                val c = stream.read()
+                if (c == -1) return if (sb.isEmpty()) null else sb.toString()
+                if (c == '\n'.code) break
+                if (c != '\r'.code) sb.append(c.toChar())
+            }
+            return sb.toString()
+        }
+
+        private data class RawHttpResp(
+            val status: Int,
+            val contentType: String,
+            val body: ByteArray,
+            val bodyLen: Int,
+            val closeRequested: Boolean
+        )
+
+        private fun doKeepAliveGet(path: String, accept: String, timeoutMs: Int, useScratch: Boolean): RawHttpResp {
+            val tx = txSeq.incrementAndGet()
+            val req = "GET $path?ClientID=$clientId&ClientTransactionID=$tx HTTP/1.1\r\n" +
+                "Host: $host:$port\r\n" +
+                "Accept: $accept\r\n" +
+                "Connection: keep-alive\r\n\r\n"
+            val (ni, no) = ensureConnected(timeoutMs)
+            no.write(req.toByteArray(Charsets.US_ASCII))
+            no.flush()
+
+            val statusLine = readAsciiLine(ni) ?: throw java.io.EOFException("Keep-alive EOF")
+            val parts = statusLine.split(' ')
+            val status = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            var contentLen = -1
+            var contentType = ""
+            var isChunked = false
+            var shouldClose = statusLine.startsWith("HTTP/1.0")
+            while (true) {
+                val line = readAsciiLine(ni) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon <= 0) continue
+                val key = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+                val valStr = line.substring(colon + 1).trim()
+                when (key) {
+                    "content-length" -> contentLen = valStr.toIntOrNull() ?: -1
+                    "content-type" -> contentType = valStr.lowercase(Locale.ROOT)
+                    "transfer-encoding" -> if (valStr.contains("chunked", ignoreCase = true)) isChunked = true
+                    "connection" -> if (valStr.equals("close", ignoreCase = true)) shouldClose = true
+                }
+            }
+
+            if (isChunked) {
+                // Chunked bodies: read into BAOS and close socket if malformed
+                val baos = java.io.ByteArrayOutputStream(65536)
+                val tmp = ByteArray(16384)
+                while (true) {
+                    val szLine = readAsciiLine(ni)?.trim() ?: break
+                    val chunkSz = szLine.substringBefore(';').trim().toIntOrNull(16) ?: break
+                    if (chunkSz == 0) {
+                        readAsciiLine(ni) // trailing CRLF
+                        break
+                    }
+                    var rem = chunkSz
+                    while (rem > 0) {
+                        val n = ni.read(tmp, 0, minOf(tmp.size, rem))
+                        if (n <= 0) throw java.io.EOFException("Chunked EOF")
+                        baos.write(tmp, 0, n)
+                        rem -= n
+                    }
+                    readAsciiLine(ni) // chunk CRLF
+                }
+                val bytes = baos.toByteArray()
+                if (shouldClose) close()
+                return RawHttpResp(status, contentType, bytes, bytes.size, shouldClose)
+            }
+
+            if (contentLen in 0..(64 * 1024 * 1024)) {
+                val dst = if (useScratch && contentLen >= 4096) {
+                    if (scratchBuf.size < contentLen) scratchBuf = ByteArray(contentLen)
+                    scratchBuf
+                } else {
+                    ByteArray(contentLen)
+                }
+                var off = 0
+                while (off < contentLen) {
+                    val n = ni.read(dst, off, contentLen - off)
+                    if (n < 0) throw java.io.EOFException("Short body $off/$contentLen")
+                    off += n
+                }
+                if (shouldClose) close()
+                return RawHttpResp(status, contentType, dst, contentLen, shouldClose)
+            }
+
+            // Unknown content length: read to EOF and close socket
+            val baos = java.io.ByteArrayOutputStream(65536)
+            val tmp = ByteArray(16384)
+            while (true) {
+                val n = ni.read(tmp)
+                if (n < 0) break
+                baos.write(tmp, 0, n)
+            }
+            close()
+            val bytes = baos.toByteArray()
+            return RawHttpResp(status, contentType, bytes, bytes.size, true)
+        }
+
+        /** Fast `imageready` poll; returns null if caller should fall back to Connection: close. */
+        @Synchronized
+        fun pollImageReady(deviceNum: Int): Boolean? {
+            if (keepAliveDead) return null
+            val path = "/api/v1/camera/$deviceNum/imageready"
+            return try {
+                val resp = doKeepAliveGet(path, "application/json", 2500, useScratch = false)
+                if (resp.status !in 200..299) return null
+                val data = JSONObject(String(resp.body, 0, resp.bodyLen, Charsets.UTF_8))
+                if (data.optInt("ErrorNumber", 0) != 0) return false
+                data.optBoolean("Value", false)
+            } catch (_: Throwable) {
+                close()
+                null
+            }
+        }
+
+        /** Fast ImageBytes pull into reusable scratchBuf; returns null to fall back cleanly. */
+        @Synchronized
+        fun fetchImageFast(deviceNum: Int, maxDim: Int, bayerHint: String?): FastFrameResult? {
+            if (keepAliveDead) return null
+            val path = "/api/v1/camera/$deviceNum/imagearray"
+            val t0 = System.currentTimeMillis()
+            return try {
+                val resp = doKeepAliveGet(path, "application/imagebytes, application/json", 20000, useScratch = true)
+                if (resp.status !in 200..299) return null
+                val raw = resp.body
+                val len = resp.bodyLen
+                val wantsBinary = resp.contentType.contains("imagebytes") || (len >= 44 && raw[0] != '{'.code.toByte())
+                if (!wantsBinary) {
+                    val data = JSONObject(String(raw, 0, len, Charsets.UTF_8))
+                    if (data.optInt("ErrorNumber", 0) != 0) return null
+                    val img = FitsUtils.decodeImageArrayJson(data, bayerHint)
+                    val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    return FastFrameResult(img, len, img.width, img.height, dt)
+                }
+                val rawW = if (len >= 44) java.nio.ByteBuffer.wrap(raw, 32, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN).int else 0
+                val rawH = if (len >= 44) java.nio.ByteBuffer.wrap(raw, 36, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int else 0
+                val img = FitsUtils.decodeImageBytesFast(raw, len, maxDim, bayerHint)
+                val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                FastFrameResult(img, len, rawW.coerceAtLeast(img.width), rawH.coerceAtLeast(img.height), dt)
+            } catch (_: Throwable) {
+                close()
+                null
+            }
+        }
+    }
+
     data class FastFrameResult(
         val image: DecodedImage,
         val rawBytes: Int,
@@ -795,6 +1064,7 @@ class AlpacaClient(
         defaultSeestarGrbg: Boolean = false
     ): FastFrameResult {
         val bayerHint = queryBayerPattern(deviceNum, defaultSeestarGrbg)
+        fastChannelFor(deviceNum).fetchImageFast(deviceNum, maxDim, bayerHint)?.let { return it }
         val t0 = System.currentTimeMillis()
         val (img, rawLen, rawDims) = try {
             fetchCameraImageOnce(deviceNum, "application/imagebytes, application/json", bayerHint, maxDim)
@@ -874,6 +1144,7 @@ class SeestarSession {
 
     @Synchronized
     fun detach() {
+        client?.closeFastChannels()
         client = null
         serverInfo = JSONObject()
         connectedAt = null

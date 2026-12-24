@@ -172,30 +172,40 @@
                   </div>
                 </div>
                 <div id="fast-ctrl-strip-0" class="fast-ctrl-strip" hidden>
-                  <div class="fast-ctrl-row">
+                  <div class="fast-ctrl-row fast-ctrl-row-top">
+                    <select id="fast-mode-0" class="fast-sel" data-fast-opt="source" data-cam="0" aria-label="Tele fast source">
+                      <option value="auto" selected>Auto (RTSP→Alpaca)</option>
+                      <option value="rtsp">RTSP 20 fps</option>
+                      <option value="alpaca">Alpaca Fast</option>
+                      <option value="pull">Pull Only</option>
+                    </select>
+                    <select id="fast-roi-0" class="fast-sel" data-fast-opt="roi" data-cam="0" aria-label="Tele ROI">
+                      <option value="1" selected>Full</option>
+                      <option value="0.5">50% ROI</option>
+                      <option value="0.25">25% ROI</option>
+                    </select>
+                  </div>
+                  <div class="fast-ctrl-row fast-ctrl-row-3">
                     <select id="fast-exp-0" class="fast-sel" data-fast-opt="exp" data-cam="0" aria-label="Tele fast exposure">
-                      <option value="0.05">0.05s</option>
+                      <option value="0.02">0.02s</option>
+                      <option value="0.05" selected>0.05s</option>
                       <option value="0.1">0.1s</option>
-                      <option value="0.2" selected>0.2s</option>
+                      <option value="0.2">0.2s</option>
                       <option value="0.5">0.5s</option>
                       <option value="1.0">1.0s</option>
                     </select>
                     <select id="fast-bin-0" class="fast-sel" data-fast-opt="bin" data-cam="0" aria-label="Tele fast binning">
                       <option value="1">1×1</option>
-                      <option value="2" selected>2×2</option>
-                      <option value="4">4×4</option>
+                      <option value="2">2×2</option>
+                      <option value="4" selected>4×4</option>
                     </select>
                     <select id="fast-res-0" class="fast-sel" data-fast-opt="maxDim" data-cam="0" aria-label="Tele fast resolution">
                       <option value="480">480p</option>
                       <option value="640" selected>640p</option>
                       <option value="800">800p</option>
                     </select>
-                    <select id="fast-mode-0" class="fast-sel" data-fast-opt="mode" data-cam="0" aria-label="Tele fast mode">
-                      <option value="expose" selected>Expose</option>
-                      <option value="pull">Pull Only</option>
-                    </select>
                   </div>
-                  <div id="fast-diag-0" class="fast-diag-line mono">Waiting for first fast frame…</div>
+                  <div id="fast-diag-0" class="fast-diag-line mono">Probing RTSP :4554 → Alpaca…</div>
                 </div>
               </section>
 
@@ -256,30 +266,40 @@
                   </div>
                 </div>
                 <div id="fast-ctrl-strip-1" class="fast-ctrl-strip" hidden>
-                  <div class="fast-ctrl-row">
+                  <div class="fast-ctrl-row fast-ctrl-row-top">
+                    <select id="fast-mode-1" class="fast-sel" data-fast-opt="source" data-cam="1" aria-label="Wide fast source">
+                      <option value="auto" selected>Auto (RTSP→Alpaca)</option>
+                      <option value="rtsp">RTSP 20 fps</option>
+                      <option value="alpaca">Alpaca Fast</option>
+                      <option value="pull">Pull Only</option>
+                    </select>
+                    <select id="fast-roi-1" class="fast-sel" data-fast-opt="roi" data-cam="1" aria-label="Wide ROI">
+                      <option value="1" selected>Full</option>
+                      <option value="0.5">50% ROI</option>
+                      <option value="0.25">25% ROI</option>
+                    </select>
+                  </div>
+                  <div class="fast-ctrl-row fast-ctrl-row-3">
                     <select id="fast-exp-1" class="fast-sel" data-fast-opt="exp" data-cam="1" aria-label="Wide fast exposure">
-                      <option value="0.05">0.05s</option>
-                      <option value="0.1" selected>0.1s</option>
+                      <option value="0.02">0.02s</option>
+                      <option value="0.05" selected>0.05s</option>
+                      <option value="0.1">0.1s</option>
                       <option value="0.2">0.2s</option>
                       <option value="0.5">0.5s</option>
                       <option value="1.0">1.0s</option>
                     </select>
                     <select id="fast-bin-1" class="fast-sel" data-fast-opt="bin" data-cam="1" aria-label="Wide fast binning">
                       <option value="1">1×1</option>
-                      <option value="2" selected>2×2</option>
-                      <option value="4">4×4</option>
+                      <option value="2">2×2</option>
+                      <option value="4" selected>4×4</option>
                     </select>
                     <select id="fast-res-1" class="fast-sel" data-fast-opt="maxDim" data-cam="1" aria-label="Wide fast resolution">
                       <option value="480" selected>480p</option>
                       <option value="640">640p</option>
                       <option value="800">800p</option>
                     </select>
-                    <select id="fast-mode-1" class="fast-sel" data-fast-opt="mode" data-cam="1" aria-label="Wide fast mode">
-                      <option value="expose" selected>Expose</option>
-                      <option value="pull">Pull Only</option>
-                    </select>
                   </div>
-                  <div id="fast-diag-1" class="fast-diag-line mono">Waiting for first fast frame…</div>
+                  <div id="fast-diag-1" class="fast-diag-line mono">Probing RTSP :4555 → Alpaca…</div>
                 </div>
               </section>
             </div>
@@ -682,7 +702,7 @@
             <div class="card" id="update-card">
               <div class="card-head">
                 <h2>App Updates</h2>
-                <span id="update-state-pill" class="badge">v3.5.0</span>
+                <span id="update-state-pill" class="badge">v3.6.0</span>
               </div>
               <p id="update-status-text" class="muted" style="margin:0 0 0.55rem;font-size:0.82rem">UI, framing, and feature updates apply live inside the app — no APK download needed.</p>
               <div id="update-notes" class="hint" style="margin:0 0 0.55rem;white-space:pre-line" hidden></div>
@@ -898,7 +918,7 @@
       <!-- Interactive Live Framing Canvas -->
       <div class="frame-canvas-wrap">
         <canvas id="frame-preview-canvas" width="640" height="360" aria-label="Interactive framing assistant preview"></canvas>
-        <span class="frame-canvas-hint">Drag target to compose offset</span>
+        <span id="frame-canvas-hint" class="frame-canvas-hint">Drag target or reticle to offset</span>
       </div>
 
       <div id="frame-fit-bar" class="frame-fit-bar">
@@ -952,7 +972,7 @@
 
         <label class="slider-field">
           <span>Rotation / PA <output id="out-frame-pa" class="mono">0°</output></span>
-          <input type="range" id="frame-pa" min="-90" max="90" step="1" value="0">
+          <input type="range" id="frame-pa" min="-180" max="180" step="1" value="0">
         </label>
 
         <div class="frame-offset-row">
@@ -1013,6 +1033,7 @@
 
         <div id="frame-panel-readout" class="mosaic-panel-meta mono">Drag any panel on the preview above to frame arbitrarily.</div>
         <div id="frame-mosaic-summary" class="mono muted" style="font-size:0.75rem">Single frame: 4.6° × 2.6° (276′ × 156′)</div>
+        <div id="frame-panel-list" class="mosaic-panel-list" aria-label="Mosaic panel actions"></div>
       </div>
 
       <dl class="mini-specs">
@@ -1023,7 +1044,7 @@
       </dl>
 
       <div class="row-between">
-        <span class="metric-k">LIVE NUDGE</span>
+        <span class="metric-k">LIVE NUDGE (0.6s PULSE)</span>
         <select id="frame-slew-rate" class="compact-select" aria-label="Framing nudge speed">
           <option value="0.25">Fine (0.25°/s)</option>
           <option value="0.5" selected>Slow (0.5°/s)</option>
@@ -1043,7 +1064,8 @@
       </div>
 
       <div class="btn-row">
-        <button type="button" id="btn-frame-sky" class="btn btn-primary btn-grow">Open Sky Map ↗</button>
+        <button type="button" id="btn-frame-goto" class="btn btn-primary btn-grow">GoTo Frame</button>
+        <button type="button" id="btn-frame-sky" class="btn btn-surface">Sky Map ↗</button>
         <button type="button" id="btn-dlg-toggle-stretch" class="btn btn-surface">Stretch</button>
       </div>
     </div>

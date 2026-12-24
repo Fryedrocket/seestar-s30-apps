@@ -148,13 +148,13 @@ jobs:
           ota = {
               "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "tag": tag,
-              "notes": f"Live UI update {tag} — applies inside both apps with no APK download.",
+              "notes": f"Live UI update {tag} — Sky updates live via OTA; Alpaca v3.6.0 needs one APK install for native RTSP 20 fps decoder.",
               "apps": {
                   "com.seestar.s30pro.alpaca": {
                       "bundleVersion": alp_ver,
                       "bundleCode": alp_code,
-                      "minNativeVersionCode": 15,
-                      "notes": f"S30 Pro Alpaca live UI bundle v{alp_ver}",
+                      "minNativeVersionCode": 18,
+                      "notes": f"S30 Pro Alpaca v{alp_ver} (native RTSP 20 fps + MJPEG stream + framing fixes)",
                       "files": stage_app("alpaca", "seestar-s30-android/app/src/main/assets/static", ["index.html", "styles.css", "app.js", "sw.js"]),
                   },
                   "com.seestar.s30pro.sky": {

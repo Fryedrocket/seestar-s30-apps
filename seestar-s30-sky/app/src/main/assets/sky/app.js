@@ -83,10 +83,12 @@
       selectedId: null,
       panelSeq: 1,
       customLayout: false,
+      anchorObjId: null,
     },
     planets: [],
     lastPlanetCalcMs: 0,
     hitTargets: [],
+    panelHitTargets: [],
     toastTimer: null,
     pollTimer: null,
     cbSeq: 0,
@@ -710,6 +712,7 @@
     }
 
     // Framing Assistant / Mosaic Overlay (S30 Pro Telephoto 4.6° × 2.6° — arbitrary per-panel or grid)
+    state.panelHitTargets = [];
     if (state.mosaic.enabled && state.mosaic.panels.length >= 1) {
       ctx.save();
       const fwPx = Math.max(14, 4.6 * DEG * scale);
@@ -719,10 +722,26 @@
         const pp = projEq(panel.ra, panel.dec);
         if (!pp) continue;
         const pRot = typeof panel.rotDeg === "number" ? panel.rotDeg : state.mosaic.rotDeg;
+        const rotRad = -(pRot * DEG);
+        const cosDecP = Math.max(0.15, Math.cos(panel.dec * DEG));
+        const pDx = projEq(panel.ra + (0.2 / cosDecP) / 15, panel.dec);
+        const pDy = projEq(panel.ra, Math.min(89.5, panel.dec + 0.2));
+        state.panelHitTargets.push({
+          id: panel.id,
+          x: pp.x,
+          y: pp.y,
+          hw: fwPx / 2,
+          hh: fhPx / 2,
+          rotRad,
+          jxx: pDx ? (pDx.x - pp.x) / 0.2 : 0,
+          jyx: pDx ? (pDx.y - pp.y) / 0.2 : 0,
+          jxy: pDy ? (pDy.x - pp.x) / 0.2 : 0,
+          jyy: pDy ? (pDy.y - pp.y) / 0.2 : 0,
+        });
         const isSel = state.mosaic.panels.length > 1 && panel.id === state.mosaic.selectedId;
         ctx.save();
         ctx.translate(pp.x, pp.y);
-        ctx.rotate(-(pRot * DEG));
+        ctx.rotate(rotRad);
         ctx.fillStyle = isSel
           ? (night ? "rgba(255,100,100,0.20)" : "rgba(250,204,21,0.16)")
           : (night ? "rgba(255,80,80,0.08)" : "rgba(56,189,248,0.09)");
@@ -992,17 +1011,20 @@
   });
   $("btn-obj-frame")?.addEventListener("click", () => {
     if (!state.selected) return;
-    state.mosaic.offRaDeg = 0;
-    state.mosaic.offDecDeg = 0;
-    if (!state.mosaic.enabled) {
-      state.mosaic.enabled = true;
+    const switchedTarget = state.mosaic.anchorObjId !== state.selected.id;
+    state.mosaic.anchorObjId = state.selected.id;
+    if (switchedTarget) {
+      state.mosaic.offRaDeg = 0;
+      state.mosaic.offDecDeg = 0;
+      state.mosaic.customLayout = false;
       state.mosaic.cols = 1;
       state.mosaic.rows = 1;
       for (const c of document.querySelectorAll(".chip[data-mos]")) c.setAttribute("aria-pressed", String(c.dataset.mos === "1x1"));
     }
+    state.mosaic.enabled = true;
     selectObject(state.selected, true);
     state.fovDeg = Math.min(state.fovDeg, state.selected.maj > 100 ? 14 : 9);
-    recomputeMosaicPanels();
+    recomputeMosaicPanels(switchedTarget);
     $("mosaic-dialog").showModal();
   });
 
@@ -1039,11 +1061,27 @@
     window.SkyNative?.openCameraApp(o ? o.ra : NaN, o ? o.dec : NaN, o ? (o.displayName || o.name) : "", false, isNight());
   });
 
-  // ---- Touch Gestures (Pan, Pinch-to-Zoom, Tap to Pick) ----
+  // ---- Touch Gestures (Direct Mosaic Panel Drag, Pan, Pinch-to-Zoom, Tap to Pick) ----
   const pointers = new Map();
   let lastPinchDist = 0;
   let downPos = null;
   let moved = false;
+  let dragPanel = null;
+
+  function findHitPanel(x, y) {
+    if (!state.mosaic.enabled || !state.panelHitTargets?.length) return null;
+    for (let i = state.panelHitTargets.length - 1; i >= 0; i--) {
+      const ht = state.panelHitTargets[i];
+      const dx = x - ht.x;
+      const dy = y - ht.y;
+      const cosA = Math.cos(-ht.rotRad);
+      const sinA = Math.sin(-ht.rotRad);
+      const rx = dx * cosA - dy * sinA;
+      const ry = dx * sinA + dy * cosA;
+      if (Math.abs(rx) <= ht.hw + 8 && Math.abs(ry) <= ht.hh + 8) return ht;
+    }
+    return null;
+  }
 
   canvas.addEventListener("pointerdown", (e) => {
     canvas.setPointerCapture(e.pointerId);
@@ -1051,7 +1089,32 @@
     if (pointers.size === 1) {
       downPos = { x: e.clientX, y: e.clientY };
       moved = false;
+      const hitP = findHitPanel(e.clientX, e.clientY);
+      if (hitP) {
+        const panel = state.mosaic.panels.find((p) => p.id === hitP.id);
+        const det = hitP.jxx * hitP.jyy - hitP.jxy * hitP.jyx;
+        if (panel && Math.abs(det) > 1e-4) {
+          dragPanel = {
+            id: panel.id,
+            ox: panel.dxDeg || 0,
+            oy: panel.dyDeg || 0,
+            startX: e.clientX,
+            startY: e.clientY,
+            jxx: hitP.jxx,
+            jyx: hitP.jyx,
+            jxy: hitP.jxy,
+            jyy: hitP.jyy,
+            det,
+          };
+          state.mosaic.selectedId = panel.id;
+        } else {
+          dragPanel = null;
+        }
+      } else {
+        dragPanel = null;
+      }
     } else if (pointers.size === 2) {
+      dragPanel = null;
       const [a, b] = Array.from(pointers.values());
       lastPinchDist = Math.hypot(a.x - b.x, a.y - b.y);
       moved = true;
@@ -1066,8 +1129,25 @@
     if (pointers.size === 1) {
       const dx = e.clientX - prev.x;
       const dy = e.clientY - prev.y;
-      if (downPos && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 8) moved = true;
-      if (moved) {
+      if (downPos && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) moved = true;
+      if (moved && dragPanel) {
+        const panel = state.mosaic.panels.find((p) => p.id === dragPanel.id);
+        if (panel) {
+          const sx = e.clientX - dragPanel.startX;
+          const sy = e.clientY - dragPanel.startY;
+          const dDx = (dragPanel.jyy * sx - dragPanel.jxy * sy) / dragPanel.det;
+          const dDy = (-dragPanel.jyx * sx + dragPanel.jxx * sy) / dragPanel.det;
+          panel.dxDeg = Math.max(-18, Math.min(18, Number((dragPanel.ox + dDx).toFixed(2))));
+          panel.dyDeg = Math.max(-18, Math.min(18, Number((dragPanel.oy + dDy).toFixed(2))));
+          state.mosaic.customLayout = true;
+          const anchor = mosaicAnchorEq();
+          updatePanelsWorldCoords(anchor);
+          syncSkyPanelUI();
+          renderMosaicPanelList(anchor);
+          updateFrameFitBar();
+          render();
+        }
+      } else if (moved) {
         if (state.arMode) setArMode(false);
         state.layers.lock = false;
         state.hasCustomView = true;
@@ -1091,13 +1171,21 @@
   function onPointerEnd(e) {
     pointers.delete(e.pointerId);
     if (pointers.size === 0 && !moved && downPos) {
-      let best = null, bestD = 26;
-      for (const ht of state.hitTargets) {
-        const d = Math.hypot(ht.x - e.clientX, ht.y - e.clientY);
-        if (d < Math.max(ht.r, 18) && d < bestD) { best = ht.obj; bestD = d; }
+      if (dragPanel) {
+        state.mosaic.selectedId = dragPanel.id;
+        syncSkyPanelUI();
+        updateFrameFitBar();
+        render();
+      } else {
+        let best = null, bestD = 26;
+        for (const ht of state.hitTargets) {
+          const d = Math.hypot(ht.x - e.clientX, ht.y - e.clientY);
+          if (d < Math.max(ht.r, 18) && d < bestD) { best = ht.obj; bestD = d; }
+        }
+        selectObject(best, false);
       }
-      selectObject(best, false);
     }
+    if (pointers.size === 0) dragPanel = null;
     if (pointers.size < 2) lastPinchDist = 0;
   }
   canvas.addEventListener("pointerup", onPointerEnd);
@@ -1195,8 +1283,13 @@
     const bar = $("frame-fit-bar");
     const txt = $("frame-fit-text");
     const offLbl = $("frame-off-lbl");
+    const selPanel = state.mosaic.enabled && state.mosaic.panels.length > 1 ? selectedSkyPanel() : null;
     if (offLbl) {
-      offLbl.textContent = `Offset: ${(state.mosaic.offRaDeg * 60).toFixed(0)}′, ${(state.mosaic.offDecDeg * 60).toFixed(0)}′`;
+      if (selPanel) {
+        offLbl.textContent = `Nudge ${selPanel.label}: ${((selPanel.dxDeg || 0) * 60).toFixed(0)}′, ${((selPanel.dyDeg || 0) * 60).toFixed(0)}′`;
+      } else {
+        offLbl.textContent = `Offset: ${(state.mosaic.offRaDeg * 60).toFixed(0)}′, ${(state.mosaic.offDecDeg * 60).toFixed(0)}′`;
+      }
     }
     if (!bar || !txt) return;
     const obj = state.selected;
@@ -1212,7 +1305,8 @@
       txt.textContent = `${obj.displayName || obj.name} (${obj.size || "Point"}) — center in Tele 4.6°×2.6° FOV.`;
       return;
     }
-    const rad = (state.mosaic.rotDeg || 0) * DEG;
+    const activeRot = typeof selPanel?.rotDeg === "number" ? selPanel.rotDeg : (state.mosaic.rotDeg || 0);
+    const rad = activeRot * DEG;
     const effW = Math.abs(maj * Math.cos(rad)) + Math.abs(min * Math.sin(rad));
     const effH = Math.abs(maj * Math.sin(rad)) + Math.abs(min * Math.cos(rad));
     const fillW = Math.round((effW / 276) * 100);
@@ -1270,12 +1364,13 @@
       if (pRotOut) pRotOut.textContent = `${r}°`;
       if (meta) {
         meta.textContent = m.panels.length > 1
-          ? `${sel.label} · Δ${Math.round((sel.dxDeg || 0) * 60)}′, ${Math.round((sel.dyDeg || 0) * 60)}′ · PA ${r}°`
-          : `Single Frame · PA ${r}° · Tap + Panel to build a custom mosaic.`;
+          ? `${sel.label} · Δ${Math.round((sel.dxDeg || 0) * 60)}′, ${Math.round((sel.dyDeg || 0) * 60)}′ · PA ${r}° (drag on sky map)`
+          : `Single Frame · PA ${r}° · Drag on sky map or tap + Panel.`;
       }
     } else if (meta) {
-      meta.textContent = "Select a panel to nudge or rotate individually.";
+      meta.textContent = "Select a panel to drag, nudge, or rotate individually.";
     }
+    updateFrameFitBar();
   }
 
   function updatePanelsWorldCoords(anchor) {
@@ -1432,6 +1527,22 @@
     });
   }
   $("btn-frame-reset-off")?.addEventListener("click", () => {
+    if (state.mosaic.enabled && state.mosaic.panels.length > 1) {
+      const sel = selectedSkyPanel();
+      if (sel) {
+        sel.dxDeg = 0;
+        sel.dyDeg = 0;
+        state.mosaic.customLayout = true;
+        const anchor = mosaicAnchorEq();
+        updatePanelsWorldCoords(anchor);
+        syncSkyPanelUI();
+        renderMosaicPanelList(anchor);
+        updateFrameFitBar();
+        render();
+        showToast(`${sel.label} centered on target.`);
+        return;
+      }
+    }
     state.mosaic.offRaDeg = 0; state.mosaic.offDecDeg = 0;
     recomputeMosaicPanels(false);
   });
@@ -1492,6 +1603,7 @@
       const anchor = mosaicAnchorEq();
       syncSkyPanelUI();
       renderMosaicPanelList(anchor);
+      updateFrameFitBar();
       render();
     }
   });
@@ -1502,9 +1614,19 @@
     state.centerAlt = Math.max(-5, Math.min(89, hz.alt));
     state.centerAz = hz.az;
     state.hasCustomView = true;
-    state.fovDeg = state.mosaic.enabled && state.mosaic.panels.length > 1
-      ? Math.min(34, 7 * Math.ceil(Math.sqrt(state.mosaic.panels.length)))
-      : 9;
+    if (state.mosaic.enabled && state.mosaic.panels.length > 1) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of state.mosaic.panels) {
+        minX = Math.min(minX, (p.dxDeg || 0) - 2.3);
+        maxX = Math.max(maxX, (p.dxDeg || 0) + 2.3);
+        minY = Math.min(minY, (p.dyDeg || 0) - 1.3);
+        maxY = Math.max(maxY, (p.dyDeg || 0) + 1.3);
+      }
+      const span = Math.max(maxX - minX, maxY - minY, 4.6);
+      state.fovDeg = Math.max(8, Math.min(60, span * 1.45));
+    } else {
+      state.fovDeg = 9;
+    }
     $("mosaic-dialog").close();
     render();
   });
