@@ -34,12 +34,16 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
+          echo "HOME=$HOME ANDROID_USER_HOME=${ANDROID_USER_HOME:-} ANDROID_SDK_HOME=${ANDROID_SDK_HOME:-} ANDROID_PREFS_ROOT=${ANDROID_PREFS_ROOT:-}"
+          mkdir -p "$HOME/.android"
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
           if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p "$HOME/.android"
             echo "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            ls -la "$HOME/.android/debug.keystore"
+            keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -E "SHA256:|Alias name:"
             echo "Restored persistent keystore for in-place upgrades."
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; Gradle will generate a temporary debug keystore (in-place upgrades require matching keystore)."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; Gradle will generate a temporary debug keystore."
           fi
 
       - name: Build S30 Pro Alpaca APK
@@ -50,7 +54,7 @@ jobs:
         working-directory: seestar-s30-sky
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Stage APKs and generate updates.json
+      - name: Stage APKs, verify signer cert, and generate updates.json
         id: meta
         env:
           TAG: ${{ github.ref_name }}
@@ -66,6 +70,12 @@ jobs:
           SKY_APK="seestar-s30-sky-${SKY_VER}.apk"
           cp seestar-s30-android/app/build/outputs/apk/debug/app-debug.apk "dist/${ALP_APK}"
           cp seestar-s30-sky/app/build/outputs/apk/debug/app-debug.apk "dist/${SKY_APK}"
+
+          BT=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* | sort -V | tail -n 1)
+          for f in "dist/${ALP_APK}" "dist/${SKY_APK}"; do
+            echo "=== CERT $f ==="
+            "$BT/apksigner" verify --print-certs "$f" | head -n 2
+          done
 
           ALP_SHA=$(sha256sum "dist/${ALP_APK}" | awk '{print $1}')
           SKY_SHA=$(sha256sum "dist/${SKY_APK}" | awk '{print $1}')
