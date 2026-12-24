@@ -314,7 +314,10 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun reloadApp() {
             runOnUiThread {
-                if (this@MainActivity::webView.isInitialized) webView.reload()
+                if (this@MainActivity::webView.isInitialized) {
+                    webView.clearCache(true)
+                    webView.reload()
+                }
             }
         }
 

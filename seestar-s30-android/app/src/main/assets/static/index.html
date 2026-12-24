@@ -31,6 +31,12 @@
       </div>
     </header>
 
+    <!-- Live OTA Ready Banner (no APK download needed) -->
+    <div id="ota-ready-banner" class="ota-ready-banner" hidden>
+      <span id="ota-ready-text">Live update ready</span>
+      <button type="button" id="btn-ota-banner-apply" class="btn btn-primary btn-sm">Apply Now</button>
+    </div>
+
     <!-- Non-blocking Inline Toast -->
     <div id="toast-bar" class="toast-bar" role="status" aria-live="polite" hidden>
       <span id="toast-icon" aria-hidden="true">ℹ</span>
@@ -676,7 +682,7 @@
             <div class="card" id="update-card">
               <div class="card-head">
                 <h2>App Updates</h2>
-                <span id="update-state-pill" class="badge">v3.4.0</span>
+                <span id="update-state-pill" class="badge">v3.5.0</span>
               </div>
               <p id="update-status-text" class="muted" style="margin:0 0 0.55rem;font-size:0.82rem">UI, framing, and feature updates apply live inside the app — no APK download needed.</p>
               <div id="update-notes" class="hint" style="margin:0 0 0.55rem;white-space:pre-line" hidden></div>
@@ -960,11 +966,11 @@
         </label>
       </div>
 
-      <!-- Tab B: Mosaic Grid -->
+      <!-- Tab B: Mosaic Grid (Arbitrary Per-Panel Framing!) -->
       <div id="frame-panel-mosaic" class="frame-subpanel" hidden>
         <div class="form-grid">
           <label class="field">
-            <span>Mosaic Grid</span>
+            <span>Base Grid</span>
             <select id="frame-mosaic-grid">
               <option value="1x1" selected>1×1 (Single)</option>
               <option value="2x1">2×1 Horizontal</option>
@@ -974,11 +980,38 @@
               <option value="3x3">3×3 Mosaic</option>
             </select>
           </label>
+          <div class="field">
+            <span>Custom Panels</span>
+            <div class="mosaic-edit-row">
+              <button type="button" id="btn-mos-add-panel" class="btn btn-primary btn-sm">+ Panel</button>
+              <button type="button" id="btn-mos-del-panel" class="btn btn-danger btn-sm">Delete</button>
+              <button type="button" id="btn-mos-reset-grid" class="btn btn-surface btn-sm">Reset</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-grid">
           <label class="slider-field">
-            <span>Overlap <output id="out-frame-overlap" class="mono">15%</output></span>
-            <input type="range" id="frame-overlap" min="10" max="35" step="5" value="15">
+            <span>Overlap X <output id="out-frame-overlap" class="mono">20%</output></span>
+            <input type="range" id="frame-overlap" min="0" max="60" step="5" value="20">
+          </label>
+          <label class="slider-field">
+            <span>Overlap Y <output id="out-frame-overlap-y" class="mono">20%</output></span>
+            <input type="range" id="frame-overlap-y" min="0" max="60" step="5" value="20">
           </label>
         </div>
+
+        <div>
+          <span class="metric-k">SELECT PANEL TO DRAG OR ROTATE</span>
+          <div id="mosaic-panel-chips" class="mosaic-panel-chips" style="margin-top:0.3rem"></div>
+        </div>
+
+        <label class="slider-field">
+          <span>Selected Panel Rotation <output id="out-panel-rot" class="mono">0°</output></span>
+          <input type="range" id="panel-rot-slider" min="-180" max="180" step="1" value="0">
+        </label>
+
+        <div id="frame-panel-readout" class="mosaic-panel-meta mono">Drag any panel on the preview above to frame arbitrarily.</div>
         <div id="frame-mosaic-summary" class="mono muted" style="font-size:0.75rem">Single frame: 4.6° × 2.6° (276′ × 156′)</div>
       </div>
 

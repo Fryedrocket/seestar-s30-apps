@@ -672,7 +672,61 @@ dialog::backdrop { background: rgb(0 2 8 / 0.72); }
   color: var(--muted);
   white-space: nowrap;
 }
-
-
-
-
+.sky-ota-banner[hidden] { display: none; }
+.sky-ota-banner {
+  position: fixed;
+  inset: max(3.55rem, calc(env(safe-area-inset-top, 0px) + 3rem)) 0.65rem auto;
+  z-index: 23;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.42rem 0.65rem;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ok) 18%, var(--surface-solid));
+  border: 1px solid var(--ok);
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+}
+.sky-ota-banner .ar-exit {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0.28rem 0.65rem;
+}
+.mosaic-edit-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.mosaic-panel-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.panel-chip {
+  padding: 0.24rem 0.58rem;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--input);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.panel-chip[aria-pressed="true"] {
+  background: #facc15;
+  border-color: #facc15;
+  color: #111827;
+}
+:root[data-theme="night-vision"] .panel-chip[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.mosaic-panel-meta {
+  font-size: 0.72rem;
+  color: var(--muted);
+}

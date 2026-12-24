@@ -59,6 +59,8 @@
       exposing: false,
       busy: false,
       pct: 0,
+      expStartedAtMs: 0,
+      expDurationSec: 0,
       // Frame & Live Stack
       frameLoaded: false,
       shownFrameSeq: 0,
@@ -101,7 +103,12 @@
     frameOffsetX: 0,
     frameOffsetY: 0,
     framePaDeg: 0,
-    frameOverlapPct: 15,
+    frameOverlapPct: 20,
+    frameOverlapYPct: 20,
+    mosaicPanels: [],
+    selectedPanelId: null,
+    mosaicPanelSeq: 1,
+    mosaicCustomLayout: false,
     tapFrameEnabled: false,
     frameMarker: null,
     cfgCam: 0,
@@ -335,7 +342,45 @@
     shut.classList.toggle("is-exposing", cs.exposing);
     shut.disabled = !state.attached || (state.af?.state === "running" && state.af.cameraNumber === id);
     ring.classList.toggle("is-active", cs.exposing);
-    ring.style.setProperty("--prog", `${cs.exposing ? Math.max(6, Math.min(100, cs.pct)) : 0}%`);
+  }
+
+  function effectiveExpPct(cs, serverPct) {
+    const sp = Math.max(0, Math.min(100, Math.round(Number(serverPct || 0))));
+    if (sp > 0) return sp;
+    if (cs.expStartedAtMs > 0 && cs.expDurationSec > 0) {
+      const elapsed = (Date.now() - cs.expStartedAtMs) / 1000;
+      return Math.max(1, Math.min(99, Math.round((elapsed / cs.expDurationSec) * 100)));
+    }
+    return 0;
+  }
+
+  let expTickTimer = null;
+  function ensureExpTicker() {
+    const anyExp = Boolean(state.cams[0].exposing || state.cams[1].exposing);
+    if (anyExp && !expTickTimer) {
+      expTickTimer = setInterval(() => {
+        let active = false;
+        for (const id of [0, 1]) {
+          const cs = state.cams[id];
+          if (!cs.exposing || cs.fastLoop) continue;
+          active = true;
+          const pct = effectiveExpPct(cs, cs.pct);
+          const pill = $(`cam-pill-${id}`);
+          const prog = $(`exposure-progress-${id}`);
+          const ovTxt = $(`preview-overlay-text-${id}`);
+          if (pill) pill.textContent = `Exp ${pct}%`;
+          if (prog) prog.value = pct;
+          if (ovTxt) ovTxt.textContent = `Exposing ${pct}%`;
+        }
+        if (!active && expTickTimer) {
+          clearInterval(expTickTimer);
+          expTickTimer = null;
+        }
+      }, 200);
+    } else if (!anyExp && expTickTimer) {
+      clearInterval(expTickTimer);
+      expTickTimer = null;
+    }
   }
 
   function openCamSettings(camId) {
@@ -610,7 +655,11 @@
         light: cs.light,
       });
       cs.exposing = true;
+      cs.pct = 1;
+      cs.expStartedAtMs = Date.now();
+      cs.expDurationSec = Math.max(0.05, Number(cs.exp || 1.0));
       syncCamStripLabels(id);
+      ensureExpTicker();
       schedulePoll(160);
     } catch (err) {
       cs.loop = false;
@@ -755,17 +804,111 @@
     }
   }
 
+  function getMosaicCellSize(camId, w, h) {
+    const ovX = Math.max(0, Math.min(0.6, (state.frameOverlapPct ?? 20) / 100));
+    const ovY = Math.max(0, Math.min(0.6, (state.frameOverlapYPct ?? 20) / 100));
+    const [cols, rows] = (state.mosaicGrid || "1x1").split("x").map(Number);
+    const cellW = camId === 1 ? w * (4.6 / 63) : (w * 0.62) / Math.max(1, cols - (cols - 1) * ovX);
+    const cellH = camId === 1 ? h * (2.6 / 35) : (h * 0.62) / Math.max(1, rows - (rows - 1) * ovY);
+    return { cellW, cellH, ovX, ovY };
+  }
+
+  function buildGridPanels(gridStr = state.mosaicGrid || "1x1") {
+    const [cols, rows] = gridStr.split("x").map(Number);
+    const c = Math.max(1, cols || 1);
+    const r = Math.max(1, rows || 1);
+    const ovX = Math.max(0, Math.min(0.6, (state.frameOverlapPct ?? 20) / 100));
+    const ovY = Math.max(0, Math.min(0.6, (state.frameOverlapYPct ?? 20) / 100));
+    const fovW = 276, fovH = 156;
+    const stepX = fovW * (1 - ovX);
+    const stepY = fovH * (1 - ovY);
+    const pa = Number(state.framePaDeg || 0);
+    const cosR = Math.cos((pa * Math.PI) / 180);
+    const sinR = Math.sin((pa * Math.PI) / 180);
+    const panels = [];
+    let idx = 1;
+    for (let ry = 0; ry < r; ry++) {
+      for (let cxIdx = 0; cxIdx < c; cxIdx++) {
+        const dx = (cxIdx - (c - 1) / 2) * stepX;
+        const dy = ((r - 1) / 2 - ry) * stepY;
+        const rx = dx * cosR - dy * sinR;
+        const ryRot = dx * sinR + dy * cosR;
+        panels.push({
+          id: `p_${idx}`,
+          label: `P${idx}`,
+          dxMin: Number(rx.toFixed(1)),
+          dyMin: Number(ryRot.toFixed(1)),
+          rotDeg: pa,
+        });
+        idx++;
+      }
+    }
+    state.mosaicPanels = panels;
+    state.mosaicPanelSeq = idx;
+    state.selectedPanelId = panels[0]?.id || null;
+    state.mosaicCustomLayout = false;
+    renderMosaicPanelChips();
+  }
+
+  function selectedMosaicPanel() {
+    if (!state.mosaicPanels.length) return null;
+    return state.mosaicPanels.find((p) => p.id === state.selectedPanelId) || state.mosaicPanels[0];
+  }
+
+  function renderMosaicPanelChips() {
+    const wrap = $("mosaic-panel-chips");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    for (const p of state.mosaicPanels) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "panel-chip";
+      btn.setAttribute("aria-pressed", String(p.id === state.selectedPanelId));
+      btn.textContent = p.label;
+      btn.addEventListener("click", () => {
+        state.selectedPanelId = p.id;
+        syncSelectedPanelUI();
+        renderMosaicPanelChips();
+        drawFramingDialogCanvas();
+        drawPreviewCanvas(0); drawPreviewCanvas(1);
+      });
+      wrap.appendChild(btn);
+    }
+    syncSelectedPanelUI();
+  }
+
+  function syncSelectedPanelUI() {
+    const p = selectedMosaicPanel();
+    const sl = $("panel-rot-slider");
+    const out = $("out-panel-rot");
+    const ro = $("frame-panel-readout");
+    if (p) {
+      if (sl) sl.value = String(p.rotDeg || 0);
+      if (out) out.textContent = `${p.rotDeg || 0}°`;
+      if (ro) ro.textContent = `${p.label}: ΔX ${p.dxMin >= 0 ? "+" : ""}${p.dxMin.toFixed(0)}′ · ΔY ${p.dyMin >= 0 ? "+" : ""}${p.dyMin.toFixed(0)}′ · PA ${p.rotDeg || 0}° (drag panel on canvas)`;
+    } else {
+      if (ro) ro.textContent = "No mosaic panels — pick a grid or tap + Panel.";
+    }
+  }
+
   function updateMosaicSummary() {
     const el = $("frame-mosaic-summary");
     if (!el) return;
-    const [cols, rows] = (state.mosaicGrid || "1x1").split("x").map(Number);
-    const ov = Math.max(0.05, Math.min(0.4, (state.frameOverlapPct || 15) / 100));
-    const fovW = 4.6, fovH = 2.6;
-    const totW = (fovW + (cols - 1) * fovW * (1 - ov)).toFixed(1);
-    const totH = (fovH + (rows - 1) * fovH * (1 - ov)).toFixed(1);
-    el.textContent = cols * rows === 1
-      ? `Single frame: 4.6° × 2.6° (276′ × 156′)`
-      : `${cols * rows} panels (${cols}×${rows}, ${state.frameOverlapPct}% overlap) · Total ~${totW}° × ${totH}°`;
+    const panels = state.mosaicPanels;
+    if (!panels.length || (panels.length === 1 && state.mosaicGrid === "1x1")) {
+      el.textContent = `Single frame: 4.6° × 2.6° (276′ × 156′)`;
+      return;
+    }
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of panels) {
+      minX = Math.min(minX, p.dxMin - 138);
+      maxX = Math.max(maxX, p.dxMin + 138);
+      minY = Math.min(minY, p.dyMin - 78);
+      maxY = Math.max(maxY, p.dyMin + 78);
+    }
+    const totW = ((maxX - minX) / 60).toFixed(1);
+    const totH = ((maxY - minY) / 60).toFixed(1);
+    el.textContent = `${panels.length} panel${panels.length === 1 ? "" : "s"} (Overlap X ${state.frameOverlapPct}% · Y ${state.frameOverlapYPct}%) · Footprint ~${totW}° × ${totH}°`;
   }
 
   function updateFramingReadouts() {
@@ -790,7 +933,25 @@
     const majEl = $("frame-maj"), minEl = $("frame-min");
     if (majEl && document.activeElement !== majEl) majEl.value = String(state.targetArcmin || 0);
     if (minEl && document.activeElement !== minEl) minEl.value = String(state.targetMinArcmin || 0);
+    syncSelectedPanelUI();
     updateMosaicSummary();
+  }
+
+  function framingMosaicScale(camId, w, h) {
+    // Fit entire arbitrary mosaic comfortably in the preview canvas (or true scale on Wide sensor)
+    if (camId === 1) return { pxPerMinX: w / (63 * 60), pxPerMinY: h / (35 * 60) };
+    let spanW = 276, spanH = 156;
+    if (state.mosaicPanels.length > 1) {
+      let maxAbsX = 138, maxAbsY = 78;
+      for (const p of state.mosaicPanels) {
+        maxAbsX = Math.max(maxAbsX, Math.abs(p.dxMin) + 150);
+        maxAbsY = Math.max(maxAbsY, Math.abs(p.dyMin) + 90);
+      }
+      spanW = Math.max(276, maxAbsX * 2.25);
+      spanH = Math.max(156, maxAbsY * 2.25);
+    }
+    const px = Math.min(w / spanW, h / spanH);
+    return { pxPerMinX: px, pxPerMinY: px };
   }
 
   function drawFramingDialogCanvas() {
@@ -800,21 +961,22 @@
     const w = cv.width, h = cv.height;
     const cx = w / 2, cy = h / 2;
     const camId = state.frameSensorCam;
-    const fov = sensorFovArcmin(camId);
     const night = isNightVision();
     const cs = state.cams[camId];
     const srcImg = cs?.showPrev && cs?.prevImageObj ? cs.prevImageObj : cs?.imageObj;
+    const useMosaicScale = state.frameTab === "mosaic" || state.mosaicPanels.length > 1;
+    const fov = sensorFovArcmin(camId);
+    const sc = useMosaicScale ? framingMosaicScale(camId, w, h) : { pxPerMinX: w / fov.w, pxPerMinY: h / fov.h };
 
     ctx.clearRect(0, 0, w, h);
     if (srcImg) {
       ctx.save();
-      ctx.filter = night ? "grayscale(100%) sepia(100%) hue-rotate(-50deg) saturate(420%) brightness(0.7)" : "brightness(0.85)";
+      ctx.filter = night ? "grayscale(100%) sepia(100%) hue-rotate(-50deg) saturate(420%) brightness(0.7)" : "brightness(0.82)";
       ctx.drawImage(srcImg, 0, 0, w, h);
       ctx.restore();
     } else {
       ctx.fillStyle = night ? "#120303" : "#070c16";
       ctx.fillRect(0, 0, w, h);
-      // Subtle starfield reference grid when no frame is loaded yet
       ctx.strokeStyle = night ? "rgba(255,80,80,0.1)" : "rgba(148,163,184,0.12)";
       ctx.lineWidth = 1;
       for (let i = 1; i < 6; i++) {
@@ -838,12 +1000,10 @@
 
     const mode = state.overlayMode;
     const paRad = ((state.framePaDeg || 0) * Math.PI) / 180;
-    const pxPerMinX = w / fov.w;
-    const pxPerMinY = h / fov.h;
 
-    // Composition guides inside the preview canvas
+    // Composition guides
     ctx.save();
-    if (mode === "thirds" || mode === "all" || mode === "off") {
+    if (!useMosaicScale && (mode === "thirds" || mode === "all" || mode === "off")) {
       ctx.strokeStyle = night ? "rgba(255,90,90,0.28)" : "rgba(148,163,184,0.28)";
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 4]);
@@ -855,7 +1015,7 @@
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    if (mode === "golden") {
+    if (!useMosaicScale && mode === "golden") {
       const g1 = 0.382, g2 = 0.618;
       ctx.strokeStyle = night ? "rgba(255,140,80,0.5)" : "rgba(250,204,21,0.5)";
       ctx.lineWidth = 1.2;
@@ -866,18 +1026,80 @@
       ctx.moveTo(0, h * g2); ctx.lineTo(w, h * g2);
       ctx.stroke();
     }
-    // Center crosshair always faintly visible
-    ctx.strokeStyle = night ? "rgba(255,95,95,0.55)" : "rgba(56,189,248,0.55)";
-    ctx.lineWidth = 1.2;
+    // Center crosshair
+    ctx.strokeStyle = night ? "rgba(255,95,95,0.5)" : "rgba(56,189,248,0.5)";
+    ctx.lineWidth = 1.1;
     ctx.beginPath();
-    ctx.moveTo(cx - 18, cy); ctx.lineTo(cx - 5, cy);
-    ctx.moveTo(cx + 5, cy); ctx.lineTo(cx + 18, cy);
-    ctx.moveTo(cx, cy - 18); ctx.lineTo(cx, cy - 5);
-    ctx.moveTo(cx, cy + 5); ctx.lineTo(cx, cy + 18);
+    ctx.moveTo(cx - 14, cy); ctx.lineTo(cx - 4, cy);
+    ctx.moveTo(cx + 4, cy); ctx.lineTo(cx + 14, cy);
+    ctx.moveTo(cx, cy - 14); ctx.lineTo(cx, cy - 4);
+    ctx.moveTo(cx, cy + 4); ctx.lineTo(cx, cy + 14);
     ctx.stroke();
 
-    // If Wide sensor preview, draw Telephoto box inside
-    if (camId === 1) {
+    // True-scale elliptical target footprint
+    if (state.targetArcmin > 0) {
+      const maj = state.targetArcmin;
+      const min = state.targetMinArcmin > 0 ? state.targetMinArcmin : maj;
+      const tx = cx + state.frameOffsetX * sc.pxPerMinX;
+      const ty = cy - state.frameOffsetY * sc.pxPerMinY;
+      const rx = Math.max(6, (maj * 0.5) * sc.pxPerMinX);
+      const ry = Math.max(4, (min * 0.5) * sc.pxPerMinY);
+      ctx.save();
+      if (Math.abs(tx - cx) > 3 || Math.abs(ty - cy) > 3) {
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = night ? "rgba(255,140,120,0.65)" : "rgba(250,204,21,0.7)";
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.translate(tx, ty);
+      ctx.rotate(paRad);
+      ctx.fillStyle = night ? "rgba(255,80,80,0.18)" : "rgba(52,211,153,0.18)";
+      ctx.strokeStyle = night ? "#ff8080" : "#34d399";
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(-rx, 0); ctx.lineTo(rx, 0); ctx.moveTo(0, -ry); ctx.lineTo(0, ry); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = night ? "#ffaaaa" : "#a7f3d0";
+      ctx.font = "700 11px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      const lbl = `${state.targetName ? `${state.targetName} ` : ""}${maj}′${min !== maj ? `×${min}′` : ""}`;
+      ctx.fillText(lbl, 0, -ry - 6);
+      ctx.restore();
+    }
+
+    // Draw arbitrary per-panel mosaic rectangles!
+    if (useMosaicScale && state.mosaicPanels.length > 0) {
+      const pw = Math.max(20, 276 * sc.pxPerMinX);
+      const ph = Math.max(12, 156 * sc.pxPerMinY);
+      for (const p of state.mosaicPanels) {
+        const px = cx + p.dxMin * sc.pxPerMinX;
+        const py = cy - p.dyMin * sc.pxPerMinY;
+        const isSel = p.id === state.selectedPanelId;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(((p.rotDeg || 0) * Math.PI) / 180);
+        ctx.fillStyle = isSel
+          ? (night ? "rgba(255,100,100,0.22)" : "rgba(56,189,248,0.22)")
+          : (night ? "rgba(255,80,80,0.10)" : "rgba(56,189,248,0.10)");
+        ctx.strokeStyle = isSel
+          ? (night ? "#ff9090" : "#facc15")
+          : (night ? "rgba(255,110,110,0.85)" : "rgba(56,189,248,0.88)");
+        ctx.lineWidth = isSel ? 2.6 : 1.5;
+        ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+        ctx.strokeRect(-pw / 2, -ph / 2, pw, ph);
+        ctx.fillStyle = isSel ? (night ? "#ffb4b4" : "#fef08a") : (night ? "#ff9999" : "#e0f2fe");
+        ctx.font = "700 11px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(p.label, 0, 0);
+        ctx.restore();
+      }
+    } else if (camId === 1) {
       const bw = w * (4.6 / 63), bh = h * (2.6 / 35);
       ctx.save();
       ctx.translate(cx, cy);
@@ -892,85 +1114,19 @@
       ctx.restore();
     }
 
-    // Mosaic grid overlay inside preview canvas when mosaic > 1x1
-    const [cols, rows] = (state.mosaicGrid || "1x1").split("x").map(Number);
-    if (cols * rows > 1) {
-      const ov = Math.max(0.05, Math.min(0.4, (state.frameOverlapPct || 15) / 100));
-      const cellW = camId === 1 ? w * (4.6 / 63) : (w * 0.72) / Math.max(1, cols - (cols - 1) * ov);
-      const cellH = camId === 1 ? h * (2.6 / 35) : (h * 0.72) / Math.max(1, rows - (rows - 1) * ov);
-      const stepX = cellW * (1 - ov);
-      const stepY = cellH * (1 - ov);
-      const totW = cellW + (cols - 1) * stepX;
-      const totH = cellH + (rows - 1) * stepY;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(paRad);
-      ctx.strokeStyle = night ? "rgba(255,110,110,0.88)" : "rgba(56,189,248,0.88)";
-      ctx.fillStyle = night ? "rgba(255,90,90,0.12)" : "rgba(56,189,248,0.12)";
-      ctx.lineWidth = 1.5;
-      ctx.font = "700 11px ui-monospace, monospace";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      let idx = 1;
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const x = -totW / 2 + c * stepX;
-          const y = -totH / 2 + r * stepY;
-          ctx.fillRect(x, y, cellW, cellH);
-          ctx.strokeRect(x, y, cellW, cellH);
-          ctx.fillStyle = night ? "#ff9999" : "#e0f2fe";
-          ctx.fillText(`P${idx++}`, x + cellW / 2, y + cellH / 2);
-          ctx.fillStyle = night ? "rgba(255,90,90,0.12)" : "rgba(56,189,248,0.12)";
-        }
-      }
-      ctx.restore();
-    }
-
-    // True-scale draggable elliptical target footprint!
-    if (state.targetArcmin > 0) {
-      const maj = state.targetArcmin;
-      const min = state.targetMinArcmin > 0 ? state.targetMinArcmin : maj;
-      const tx = cx + state.frameOffsetX * pxPerMinX;
-      const ty = cy - state.frameOffsetY * pxPerMinY;
-      const rx = Math.max(6, (maj * 0.5) * pxPerMinX);
-      const ry = Math.max(4, (min * 0.5) * pxPerMinY);
-      ctx.save();
-      if (Math.abs(tx - cx) > 3 || Math.abs(ty - cy) > 3) {
-        ctx.setLineDash([4, 4]);
-        ctx.strokeStyle = night ? "rgba(255,140,120,0.65)" : "rgba(250,204,21,0.7)";
-        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
-        ctx.setLineDash([]);
-      }
-      ctx.translate(tx, ty);
-      ctx.rotate(paRad);
-      ctx.fillStyle = night ? "rgba(255,80,80,0.18)" : "rgba(52,211,153,0.18)";
-      ctx.strokeStyle = night ? "#ff8080" : "#34d399";
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      // Major/minor axis hairline
-      ctx.lineWidth = 1;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath(); ctx.moveTo(-rx, 0); ctx.lineTo(rx, 0); ctx.moveTo(0, -ry); ctx.lineTo(0, ry); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = night ? "#ffaaaa" : "#a7f3d0";
-      ctx.font = "700 11px ui-monospace, monospace";
-      ctx.textAlign = "center";
-      const lbl = `${state.targetName ? `${state.targetName} ` : ""}${maj}′${min !== maj ? `×${min}′` : ""}`;
-      ctx.fillText(lbl, 0, -ry - 7);
-      ctx.restore();
-    }
-
-    // Outer frame border readout
+    // Border readout
     ctx.strokeStyle = night ? "rgba(255,95,95,0.5)" : "rgba(56,189,248,0.5)";
     ctx.lineWidth = 1.5;
     ctx.strokeRect(1, 1, w - 2, h - 2);
     ctx.fillStyle = night ? "#ff9999" : "#bae6fd";
     ctx.font = "700 10px ui-monospace, monospace";
     ctx.textAlign = "right";
-    ctx.fillText(`${camId === 1 ? "WIDE 63°×35°" : "TELE 276′×156′"} · PA ${state.framePaDeg}°`, w - 8, 15);
+    ctx.fillText(
+      useMosaicScale
+        ? `MOSAIC (${state.mosaicPanels.length}p) · OV ${state.frameOverlapPct}%/${state.frameOverlapYPct}%`
+        : `${camId === 1 ? "WIDE 63°×35°" : "TELE 276′×156′"} · PA ${state.framePaDeg}°`,
+      w - 8, 15
+    );
     ctx.restore();
   }
 
@@ -980,6 +1136,9 @@
     $("btn-frame-tab-mosaic")?.setAttribute("aria-pressed", String(state.frameTab === "mosaic"));
     if ($("frame-panel-comp")) $("frame-panel-comp").hidden = state.frameTab !== "comp";
     if ($("frame-panel-mosaic")) $("frame-panel-mosaic").hidden = state.frameTab !== "mosaic";
+    if (state.frameTab === "mosaic" && state.mosaicPanels.length === 0) buildGridPanels(state.mosaicGrid || "2x1");
+    renderMosaicPanelChips();
+    updateFramingReadouts();
     drawFramingDialogCanvas();
   }
 
@@ -1023,6 +1182,8 @@
   $("btn-quick-frame").addEventListener("click", () => {
     populateFrameTargetSelect();
     refreshFrameClearance();
+    if (!state.mosaicPanels.length) buildGridPanels(state.mosaicGrid || "1x1");
+    renderMosaicPanelChips();
     updateFramingReadouts();
     $("framing-dialog").showModal();
     drawFramingDialogCanvas();
@@ -1034,24 +1195,70 @@
   });
   $("btn-frame-sky").addEventListener("click", () => { $("framing-dialog").close(); launchSkyApp(); });
 
-  // Drag target inside Framing Assistant preview canvas to compose off-center
+  // Interactive Drag: drag ANY individual panel in Mosaic mode, OR drag target in Single Frame mode!
   let frameDrag = false;
+  let frameDragMode = "target";
   let frameDragStart = null;
   const fpc = $("frame-preview-canvas");
   if (fpc) {
     fpc.addEventListener("pointerdown", (ev) => {
+      const r = fpc.getBoundingClientRect();
+      const useMos = state.frameTab === "mosaic" || state.mosaicPanels.length > 1;
+      const sc = useMos ? framingMosaicScale(state.frameSensorCam, fpc.width, fpc.height) : { pxPerMinX: fpc.width / sensorFovArcmin(state.frameSensorCam).w, pxPerMinY: fpc.height / sensorFovArcmin(state.frameSensorCam).h };
+      const mx = ((ev.clientX - r.left) / r.width) * fpc.width;
+      const my = ((ev.clientY - r.top) / r.height) * fpc.height;
+      const cx = fpc.width / 2, cy = fpc.height / 2;
+
+      if (useMos && state.mosaicPanels.length > 0) {
+        let hit = null;
+        let bestDist = 1e9;
+        const hw = Math.max(16, 138 * sc.pxPerMinX);
+        const hh = Math.max(12, 78 * sc.pxPerMinY);
+        for (const p of state.mosaicPanels) {
+          const px = cx + p.dxMin * sc.pxPerMinX;
+          const py = cy - p.dyMin * sc.pxPerMinY;
+          const d = Math.hypot(mx - px, my - py);
+          if (Math.abs(mx - px) <= hw + 10 && Math.abs(my - py) <= hh + 10 && d < bestDist) {
+            bestDist = d;
+            hit = p;
+          }
+        }
+        if (hit) {
+          state.selectedPanelId = hit.id;
+          frameDragMode = "panel";
+          frameDragStart = { x: ev.clientX, y: ev.clientY, ox: hit.dxMin, oy: hit.dyMin, panelId: hit.id, sc };
+          renderMosaicPanelChips();
+          drawFramingDialogCanvas();
+        } else {
+          frameDragMode = "target";
+          frameDragStart = { x: ev.clientX, y: ev.clientY, ox: state.frameOffsetX, oy: state.frameOffsetY, sc };
+        }
+      } else {
+        frameDragMode = "target";
+        frameDragStart = { x: ev.clientX, y: ev.clientY, ox: state.frameOffsetX, oy: state.frameOffsetY, sc };
+      }
       frameDrag = true;
-      frameDragStart = { x: ev.clientX, y: ev.clientY, ox: state.frameOffsetX, oy: state.frameOffsetY };
       try { fpc.setPointerCapture(ev.pointerId); } catch {}
     });
     fpc.addEventListener("pointermove", (ev) => {
       if (!frameDrag || !frameDragStart) return;
       const r = fpc.getBoundingClientRect();
-      const fov = sensorFovArcmin(state.frameSensorCam);
-      const dxMin = ((ev.clientX - frameDragStart.x) / r.width) * fov.w;
-      const dyMin = -((ev.clientY - frameDragStart.y) / r.height) * fov.h;
-      state.frameOffsetX = Math.max(-fov.w * 0.45, Math.min(fov.w * 0.45, frameDragStart.ox + dxMin));
-      state.frameOffsetY = Math.max(-fov.h * 0.45, Math.min(fov.h * 0.45, frameDragStart.oy + dyMin));
+      const sc = frameDragStart.sc;
+      const dxPx = ((ev.clientX - frameDragStart.x) / r.width) * fpc.width;
+      const dyPx = ((ev.clientY - frameDragStart.y) / r.height) * fpc.height;
+      const dxMin = dxPx / sc.pxPerMinX;
+      const dyMin = -dyPx / sc.pxPerMinY;
+      if (frameDragMode === "panel") {
+        const p = state.mosaicPanels.find((it) => it.id === frameDragStart.panelId);
+        if (p) {
+          p.dxMin = Math.max(-900, Math.min(900, frameDragStart.ox + dxMin));
+          p.dyMin = Math.max(-900, Math.min(900, frameDragStart.oy + dyMin));
+          state.mosaicCustomLayout = true;
+        }
+      } else {
+        state.frameOffsetX = Math.max(-600, Math.min(600, frameDragStart.ox + dxMin));
+        state.frameOffsetY = Math.max(-600, Math.min(600, frameDragStart.oy + dyMin));
+      }
       updateFramingReadouts();
       drawFramingDialogCanvas();
       drawPreviewCanvas(0); drawPreviewCanvas(1);
@@ -1065,14 +1272,85 @@
     btn.addEventListener("click", () => {
       state.overlayMode = btn.dataset.overlayMode;
       for (const b of document.querySelectorAll("[data-overlay-mode]")) b.setAttribute("aria-pressed", String(b === btn));
+      if (state.overlayMode === "mosaic") {
+        if (state.mosaicPanels.length <= 1) {
+          state.mosaicGrid = state.mosaicGrid === "1x1" ? "2x1" : state.mosaicGrid;
+          if ($("frame-mosaic-grid")) $("frame-mosaic-grid").value = state.mosaicGrid;
+          buildGridPanels(state.mosaicGrid);
+        }
+        setFrameTab("mosaic");
+      }
       drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
     });
   }
   $("frame-mosaic-grid")?.addEventListener("change", (e) => {
     state.mosaicGrid = e.target.value;
+    buildGridPanels(state.mosaicGrid);
     if (state.mosaicGrid !== "1x1" && state.overlayMode === "off") {
       state.overlayMode = "mosaic";
       for (const b of document.querySelectorAll("[data-overlay-mode]")) b.setAttribute("aria-pressed", String(b.dataset.overlayMode === "mosaic"));
+    }
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
+  });
+  $("btn-mos-add-panel")?.addEventListener("click", () => {
+    const base = selectedMosaicPanel() || { dxMin: 0, dyMin: 0, rotDeg: state.framePaDeg || 0 };
+    const id = `p_${state.mosaicPanelSeq}`;
+    const label = `P${state.mosaicPanelSeq++}`;
+    const ovX = (state.frameOverlapPct ?? 20) / 100;
+    state.mosaicPanels.push({
+      id, label,
+      dxMin: Number((base.dxMin + 276 * (1 - ovX) * 0.65).toFixed(1)),
+      dyMin: Number((base.dyMin + 40).toFixed(1)),
+      rotDeg: base.rotDeg || 0,
+    });
+    state.selectedPanelId = id;
+    state.mosaicCustomLayout = true;
+    if (state.overlayMode === "off") state.overlayMode = "mosaic";
+    renderMosaicPanelChips();
+    updateFramingReadouts();
+    drawFramingDialogCanvas(); drawPreviewCanvas(0); drawPreviewCanvas(1);
+  });
+  $("btn-mos-del-panel")?.addEventListener("click", () => {
+    if (state.mosaicPanels.length <= 1) { showToast("Keep at least 1 panel."); return; }
+    state.mosaicPanels = state.mosaicPanels.filter((p) => p.id !== state.selectedPanelId);
+    state.selectedPanelId = state.mosaicPanels[0]?.id || null;
+    state.mosaicCustomLayout = true;
+    renderMosaicPanelChips();
+    updateFramingReadouts();
+    drawFramingDialogCanvas(); drawPreviewCanvas(0); drawPreviewCanvas(1);
+  });
+  $("btn-mos-reset-grid")?.addEventListener("click", () => {
+    buildGridPanels(state.mosaicGrid || "2x1");
+    updateFramingReadouts();
+    drawFramingDialogCanvas(); drawPreviewCanvas(0); drawPreviewCanvas(1);
+  });
+  $("panel-rot-slider")?.addEventListener("input", (e) => {
+    const p = selectedMosaicPanel();
+    if (!p) return;
+    p.rotDeg = Number(e.target.value || 0);
+    state.mosaicCustomLayout = true;
+    syncSelectedPanelUI();
+    drawFramingDialogCanvas(); drawPreviewCanvas(0); drawPreviewCanvas(1);
+  });
+  $("frame-overlap")?.addEventListener("input", (e) => {
+    state.frameOverlapPct = Number(e.target.value);
+    $("out-frame-overlap").textContent = `${state.frameOverlapPct}%`;
+    if (state.mosaicCustomLayout) {
+      showToast("Custom panel layout kept — tap Reset Grid to apply overlap.");
+    } else if (state.mosaicGrid !== "1x1") {
+      buildGridPanels(state.mosaicGrid);
+    }
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
+  });
+  $("frame-overlap-y")?.addEventListener("input", (e) => {
+    state.frameOverlapYPct = Number(e.target.value);
+    if ($("out-frame-overlap-y")) $("out-frame-overlap-y").textContent = `${state.frameOverlapYPct}%`;
+    if (state.mosaicCustomLayout) {
+      showToast("Custom panel layout kept — tap Reset Grid to apply overlap.");
+    } else if (state.mosaicGrid !== "1x1") {
+      buildGridPanels(state.mosaicGrid);
     }
     updateFramingReadouts();
     drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
@@ -1127,12 +1405,6 @@
   $("frame-pa")?.addEventListener("input", (e) => {
     state.framePaDeg = Number(e.target.value || 0);
     $("out-frame-pa").textContent = `${state.framePaDeg}°`;
-    updateFramingReadouts();
-    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
-  });
-  $("frame-overlap")?.addEventListener("input", (e) => {
-    state.frameOverlapPct = Number(e.target.value || 15);
-    $("out-frame-overlap").textContent = `${state.frameOverlapPct}%`;
     updateFramingReadouts();
     drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
   });
@@ -1269,6 +1541,7 @@
     try {
       const statsRes = await apiGet(`/api/camera/stats?cam=${id}&refresh=${forceRefresh ? 1 : 0}`);
       if (mySeq !== cs.pullSeq) return;
+      if (statsRes?.empty) return;
       cs.stats = statsRes.stats;
       cs.meta = statsRes.meta;
       if (cs.meta?.frameSeq) cs.shownFrameSeq = Math.max(cs.shownFrameSeq, cs.meta.frameSeq);
@@ -1413,32 +1686,33 @@
         ctx.restore();
       }
       if (showMosaic) {
-        const [cols, rows] = state.mosaicGrid.split("x").map(Number);
-        const ov = Math.max(0.05, Math.min(0.4, (state.frameOverlapPct || 15) / 100));
-        const cellW = id === 1 ? w * (4.6 / 63) : (w * 0.72) / Math.max(1, cols - (cols - 1) * ov);
-        const cellH = id === 1 ? h * (2.6 / 35) : (h * 0.72) / Math.max(1, rows - (rows - 1) * ov);
-        const stepX = cellW * (1 - ov);
-        const stepY = cellH * (1 - ov);
-        const totalW = cellW + (cols - 1) * stepX;
-        const totalH = cellH + (rows - 1) * stepY;
+        if (!state.mosaicPanels.length) buildGridPanels(state.mosaicGrid || "2x1");
+        const sc = framingMosaicScale(id, w, h);
+        const pw = Math.max(20, 276 * sc.pxPerMinX);
+        const ph = Math.max(12, 156 * sc.pxPerMinY);
         ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(paRad);
-        ctx.strokeStyle = night ? "rgba(255,110,110,0.85)" : "rgba(56,189,248,0.88)";
-        ctx.fillStyle = night ? "rgba(255,130,130,0.9)" : "rgba(186,230,253,0.92)";
-        ctx.lineWidth = 1.6;
         ctx.font = "700 12px ui-monospace, monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        let idx = 1;
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            const x = -totalW / 2 + c * stepX;
-            const y = -totalH / 2 + r * stepY;
-            ctx.strokeRect(x, y, cellW, cellH);
-            if (cellW > 32 && cellH > 20) ctx.fillText(`P${idx}`, x + cellW / 2, y + cellH / 2);
-            idx++;
-          }
+        for (const p of state.mosaicPanels) {
+          const px = cx + p.dxMin * sc.pxPerMinX;
+          const py = cy - p.dyMin * sc.pxPerMinY;
+          const isSel = p.id === state.selectedPanelId;
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(((p.rotDeg || 0) * Math.PI) / 180);
+          ctx.fillStyle = isSel
+            ? (night ? "rgba(255,100,100,0.16)" : "rgba(250,204,21,0.12)")
+            : (night ? "rgba(255,80,80,0.06)" : "rgba(56,189,248,0.08)");
+          ctx.strokeStyle = isSel
+            ? (night ? "#ff9090" : "#facc15")
+            : (night ? "rgba(255,110,110,0.85)" : "rgba(56,189,248,0.88)");
+          ctx.lineWidth = isSel ? 2.4 : 1.6;
+          ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+          ctx.strokeRect(-pw / 2, -ph / 2, pw, ph);
+          ctx.fillStyle = isSel ? (night ? "#ffb4b4" : "#fef08a") : (night ? "rgba(255,130,130,0.9)" : "rgba(186,230,253,0.92)");
+          if (pw > 28 && ph > 18) ctx.fillText(p.label, 0, 0);
+          ctx.restore();
         }
         ctx.restore();
       }
@@ -2142,7 +2416,14 @@
       $("connect-dialog").close();
       showToast(`Connected to ${host}`);
       await pollStatus();
-      await Promise.allSettled([pullFrame(0, false), pullFrame(1, false)]);
+      const cams = state.latestStatus?.cameras || {};
+      const pulls = [];
+      for (const id of [0, 1]) {
+        if (cams[id]?.connected && (cams[id]?.imageReady || cams[id]?.frameSeq > 0)) {
+          pulls.push(pullFrame(id, false));
+        }
+      }
+      if (pulls.length) await Promise.allSettled(pulls);
     } catch (err) { showToast(err.message, true); }
   }
 
@@ -2182,7 +2463,8 @@
     let nextDelay = 900;
     try {
       const anyFast = Boolean(state.cams[0].fastLoop || state.cams[1].fastLoop);
-      const useLite = anyFast && (Date.now() - state.lastFullStatusMs < 5000);
+      const anyExpActive = Boolean(state.cams[0].exposing || state.cams[1].exposing || state.cams[0].busy || state.cams[1].busy);
+      const useLite = anyFast && !anyExpActive && (Date.now() - state.lastFullStatusMs < 5000);
       const snap = await apiGet(useLite ? "/api/status?lite=1" : "/api/status");
       if (!useLite) state.lastFullStatusMs = Date.now();
       state.latestStatus = snap;
@@ -2246,9 +2528,15 @@
         const exposing = cInfo.cameraState === 2;
         const pulling = Boolean(cInfo.pulling);
         const watching = Boolean(cInfo.watching);
+        if (exposing && !cs.exposing) {
+          cs.expStartedAtMs = cs.expStartedAtMs || Date.now();
+          cs.expDurationSec = cs.expDurationSec || Math.max(0.05, Number(cs.exp || 1.0));
+        } else if (!exposing) {
+          cs.expStartedAtMs = 0;
+        }
         cs.exposing = exposing;
         cs.busy = exposing || pulling || watching;
-        cs.pct = Number(cInfo.percentCompleted || 0);
+        cs.pct = exposing ? effectiveExpPct(cs, cInfo.percentCompleted) : 0;
         if (exposing) anyExposing = true;
         if (cs.busy) anyBusy = true;
 
@@ -2258,6 +2546,7 @@
           if (pulling) { prog.removeAttribute("value"); ovTxt.textContent = "Pulling…"; }
           else if (exposing) { prog.value = cs.pct; ovTxt.textContent = `Exposing ${cs.pct}%`; }
         }
+        if (exposing) ensureExpTicker();
         if (cInfo.cameraXSize && cInfo.cameraYSize) $(`cam-sub-${id}`).textContent = `${cInfo.cameraXSize}×${cInfo.cameraYSize}`;
 
         if (cInfo.lastPullError && cInfo.lastPullError !== cs.lastErrorShown) {
@@ -2468,6 +2757,18 @@
       pill.className = "badge";
     }
 
+    let otaBannerAction = null;
+    function showOtaBanner(text, btnLabel, action) {
+      const banner = $("ota-ready-banner");
+      const txt = $("ota-ready-text");
+      const btn = $("btn-ota-banner-apply");
+      if (!banner || !txt || !btn) return;
+      txt.textContent = text;
+      btn.textContent = btnLabel;
+      otaBannerAction = action;
+      banner.hidden = false;
+    }
+
     if (res.otaAvailable) {
       if (dot) dot.hidden = false;
       if (pill) { pill.textContent = `UI v${res.otaLatestVersion}`; pill.className = "badge is-good"; }
@@ -2479,6 +2780,17 @@
       }
       if (btnOta) { btnOta.textContent = "Update Now"; btnOta.hidden = false; }
       if (btnInstall) btnInstall.hidden = true;
+      showOtaBanner(
+        `Live update v${res.otaLatestVersion} ready — no APK download needed.`,
+        "Update Now",
+        () => {
+          if (window.AndroidBridge?.applyOtaUpdate) {
+            const b = $("btn-ota-banner-apply");
+            if (b) b.disabled = true;
+            window.AndroidBridge.applyOtaUpdate("__onAlpacaOtaApplied");
+          }
+        }
+      );
       if (silent && autoOtaEnabled() && window.AndroidBridge?.applyOtaUpdate) {
         if (status) status.textContent = `Applying live update v${res.otaLatestVersion}…`;
         window.AndroidBridge.applyOtaUpdate("__onAlpacaOtaAppliedSilent");
@@ -2499,12 +2811,20 @@
       }
       if (btnOta) btnOta.hidden = true;
       if (btnInstall) { btnInstall.textContent = "APK ↗"; btnInstall.hidden = false; }
+      showOtaBanner(
+        `Native v${res.latestVersion} available (Kotlin fixes) — install once via APK or Obtainium.`,
+        "Get APK ↗",
+        () => {
+          if (window.AndroidBridge?.installAppUpdate) window.AndroidBridge.installAppUpdate("__onAlpacaUpdateInstall", "");
+        }
+      );
       if (!silent) showToast(`Native APK update v${res.latestVersion} available.`, false);
     } else if (res.ok || res.otaOk) {
       if (dot) dot.hidden = true;
       if (btnOta) btnOta.hidden = true;
       if (btnInstall) btnInstall.hidden = true;
       if (notes) notes.hidden = true;
+      if ($("ota-ready-banner")) $("ota-ready-banner").hidden = true;
       if (status) status.textContent = res.otaActive
         ? `Up to date on live UI v${res.activeOtaVersion} (native v${res.currentVersion}).`
         : `You're up to date on v${res.currentVersion}.`;
@@ -2514,6 +2834,7 @@
       if (res.offline) showToast("Offline — connect to internet to check updates.", true);
       else if (res.error) showToast(res.error, true);
     }
+    window.__otaBannerActionRef = otaBannerAction;
   }
 
   window.__onAlpacaUpdateCheck = (res) => applyUpdateResult(res, false);
@@ -2521,6 +2842,8 @@
   window.__onAlpacaOtaApplied = (res) => {
     const btnOta = $("btn-update-ota");
     if (btnOta) btnOta.disabled = false;
+    const bannerBtn = $("btn-ota-banner-apply");
+    if (bannerBtn) bannerBtn.disabled = false;
     if (res?.ok) {
       showToast(`Updated to v${res.appliedVersion}! Reloading…`, false);
       setTimeout(() => { window.AndroidBridge?.reloadApp?.() || location.reload(); }, 650);
@@ -2531,14 +2854,25 @@
   };
   window.__onAlpacaOtaAppliedSilent = (res) => {
     if (res?.ok) {
+      const reloadNow = () => window.AndroidBridge?.reloadApp?.() || location.reload();
       const btnOta = $("btn-update-ota");
       if (btnOta) {
         btnOta.textContent = "Reload to Apply";
         btnOta.hidden = false;
-        btnOta.onclick = () => window.AndroidBridge?.reloadApp?.() || location.reload();
+        btnOta.onclick = reloadNow;
       }
-      $("update-status-text").textContent = `Live update v${res.appliedVersion} downloaded & verified! Tap Reload to Apply.`;
-      showToast(`Live update v${res.appliedVersion} ready — tap Reload in More tab.`, false);
+      const banner = $("ota-ready-banner");
+      const txt = $("ota-ready-text");
+      const bannerBtn = $("btn-ota-banner-apply");
+      if (banner && txt && bannerBtn) {
+        txt.textContent = `Live update v${res.appliedVersion} ready — tap Apply Now (no APK download).`;
+        bannerBtn.textContent = "Apply Now";
+        bannerBtn.disabled = false;
+        banner.hidden = false;
+        window.__otaBannerActionRef = reloadNow;
+      }
+      $("update-status-text").textContent = `Live update v${res.appliedVersion} downloaded & verified! Tap Apply Now.`;
+      showToast(`Live update v${res.appliedVersion} ready — tap Apply Now at top.`, false);
     }
   };
   window.__onAlpacaOtaReset = (res) => {
@@ -2561,6 +2895,11 @@
   };
 
   function bindUpdater() {
+    $("btn-ota-banner-apply")?.addEventListener("click", () => {
+      if (typeof window.__otaBannerActionRef === "function") window.__otaBannerActionRef();
+      else window.AndroidBridge?.reloadApp?.() || location.reload();
+    });
+
     const autoBox = $("opt-auto-ota");
     if (autoBox) {
       autoBox.checked = autoOtaEnabled();
@@ -2649,7 +2988,9 @@
       applySession(data.session);
       if (data.session?.attached) {
         await pollStatus();
-        await Promise.allSettled([pullFrame(0, false), pullFrame(1, false)]);
+        const cams = state.latestStatus?.cameras || {};
+        const toPull = [0, 1].filter((id) => cams[id]?.connected && (cams[id]?.imageReady || (cams[id]?.frameSeq || 0) > 0));
+        if (toPull.length) await Promise.allSettled(toPull.map((id) => pullFrame(id, false)));
       }
     } catch {}
     try {

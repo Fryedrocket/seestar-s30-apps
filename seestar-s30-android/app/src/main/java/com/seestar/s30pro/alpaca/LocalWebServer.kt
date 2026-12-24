@@ -441,9 +441,11 @@ class LocalWebServer(
         val clean = if (rawPath == "/" || rawPath.isEmpty()) "index.html" else rawPath.trimStart('/')
         if (clean.contains("..")) return sendJson(out, JSONObject().put("error", "Forbidden"), "403 Forbidden")
         try {
-            val bytes = ota?.readActiveAsset(clean)
-                ?: context.assets.open("static/$clean").use { it.readBytes() }
-            writeResp(out, "200 OK", mimeFor(clean), bytes)
+            val otaBytes = ota?.readActiveAsset(clean)
+            val bytes = otaBytes ?: context.assets.open("static/$clean").use { it.readBytes() }
+            val otaTag = if (otaBytes != null) "ota-${ota?.activeVersion()?.first ?: "1"}" else "builtin"
+            val hdr = "Cache-Control: no-store, no-cache, must-revalidate\r\nPragma: no-cache\r\nX-Asset-Source: $otaTag\r\n"
+            writeResp(out, "200 OK", mimeFor(clean), bytes, hdr)
         } catch (_: Throwable) {
             sendJson(out, JSONObject().put("error", "Not found"), "404 Not Found")
         }
@@ -560,6 +562,14 @@ class LocalWebServer(
             "/api/camera/stats" -> {
                 val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
                 val force = qs["refresh"] == "1"
+                val hasCached = synchronized(frameLock) { cachedFrames.containsKey(cam) }
+                if (!force && !hasCached) {
+                    val c = session.client
+                    val ready = try { c?.safeGet("camera", cam, "imageready", false) == true } catch (_: Throwable) { false }
+                    if (!ready) {
+                        return sendJson(out, JSONObject().put("empty", true).put("cam", cam).put("message", "No image yet — tap Shutter to expose."))
+                    }
+                }
                 val (_, stats, meta) = fetchAndCache(cam, force)
                 sendJson(out, JSONObject().put("stats", stats.toJson()).put("meta", meta))
             }
@@ -612,8 +622,17 @@ class LocalWebServer(
                     genFor(cam).incrementAndGet()
                     watchingFor(cam).set(false)
                     val tExpStart = System.currentTimeMillis()
-                    c.devicePut("camera", cam, "startexposure", mapOf("Duration" to exp, "Light" to true))
-                    val deadline = tExpStart + (exp * 1000.0).toLong() + 12000L
+                    try {
+                        c.devicePut("camera", cam, "startexposure", mapOf("Duration" to exp, "Light" to true))
+                    } catch (_: Throwable) {
+                        // Wide-Angle (IMX586) or firmware quirk: reset fastreadout & try safe 0.1s exposure
+                        if (fastReadoutUsed) {
+                            try { c.devicePut("camera", cam, "fastreadout", mapOf("FastReadout" to false)); fastReadoutUsed = false } catch (_: Throwable) {}
+                        }
+                        val safeExp = max(0.1, exp)
+                        c.devicePut("camera", cam, "startexposure", mapOf("Duration" to safeExp, "Light" to true))
+                    }
+                    val deadline = tExpStart + (max(0.1, exp) * 1000.0).toLong() + 12000L
                     val initialSleep = max(15L, min(140L, (exp * 450.0).toLong()))
                     Thread.sleep(initialSleep)
                     var pollCount = 0

@@ -1,4 +1,4 @@
-const CACHE_NAME = "s30pro-alpaca-shell-v13";
+const CACHE_NAME = "s30pro-alpaca-shell-v14";
 const SHELL_ASSETS = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -19,14 +19,14 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  // Always hit the live server for API calls and non-GET requests.
   if (event.request.method !== "GET" || url.pathname.startsWith("/api/")) {
     return;
   }
+  // Always bypass HTTP cache so Live OTA updates take effect immediately on reload.
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: "no-store" })
       .then((res) => {
-        if (res.ok) {
+        if (res.ok && res.headers.get("X-Asset-Source") !== "none") {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
         }

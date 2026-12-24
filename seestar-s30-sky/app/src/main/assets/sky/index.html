@@ -39,6 +39,12 @@
       <button type="button" id="btn-ar-exit" class="ar-exit">Off</button>
     </div>
 
+    <!-- Live OTA Ready Banner (no APK download needed) -->
+    <div id="sky-ota-ready-banner" class="sky-ota-banner" hidden>
+      <span id="sky-ota-ready-text">Live update ready</span>
+      <button type="button" id="btn-sky-ota-banner-apply" class="ar-exit">Apply Now</button>
+    </div>
+
     <!-- Subtle Floating Status / Toast -->
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
@@ -157,14 +163,31 @@
 
       <div class="form-grid">
         <label class="field">
-          <span>Rotation / PA (<output id="out-mos-rot" class="mono">0°</output>)</span>
-          <input type="range" id="mos-rot" min="-90" max="90" step="1" value="0">
+          <span>Grid PA (<output id="out-mos-rot" class="mono">0°</output>)</span>
+          <input type="range" id="mos-rot" min="-180" max="180" step="1" value="0">
         </label>
         <label class="field">
-          <span>Overlap (<output id="out-mos-overlap" class="mono">20%</output>)</span>
-          <input type="range" id="mos-overlap" min="10" max="35" step="5" value="20">
+          <span>Overlap X (<output id="out-mos-overlap" class="mono">20%</output>)</span>
+          <input type="range" id="mos-overlap" min="0" max="60" step="1" value="20">
+        </label>
+        <label class="field">
+          <span>Overlap Y (<output id="out-mos-overlap-y" class="mono">20%</output>)</span>
+          <input type="range" id="mos-overlap-y" min="0" max="60" step="1" value="20">
+        </label>
+        <label class="field">
+          <span>Panel PA (<output id="out-panel-rot-sky" class="mono">0°</output>)</span>
+          <input type="range" id="panel-rot-sky" min="-180" max="180" step="1" value="0">
         </label>
       </div>
+
+      <div class="mosaic-edit-row">
+        <button type="button" class="btn btn-surface btn-sm" id="btn-sky-add-panel">+ Panel</button>
+        <button type="button" class="btn btn-surface btn-sm" id="btn-sky-del-panel">Delete Panel</button>
+        <button type="button" class="btn btn-surface btn-sm" id="btn-sky-reset-grid">Reset Grid</button>
+      </div>
+
+      <div id="sky-panel-chips" class="mosaic-panel-chips" role="group" aria-label="Select mosaic panel"></div>
+      <div id="sky-panel-meta" class="mosaic-panel-meta mono">Select a panel to nudge or rotate individually.</div>
 
       <div class="frame-nudge-row">
         <span class="mono muted" id="frame-off-lbl">Offset: 0′, 0′</span>
@@ -264,7 +287,7 @@
       </div>
 
       <details class="nested" id="sky-update-details">
-        <summary>App Updates · <span id="sky-update-badge" class="mono">v2.4.0</span></summary>
+        <summary>App Updates · <span id="sky-update-badge" class="mono">v2.5.0</span></summary>
         <p id="sky-update-status" class="muted" style="margin:0.3rem 0 0.5rem;font-size:0.8rem">Sky UI, catalog &amp; feature updates apply live inside the app — no APK download needed.</p>
         <p id="sky-update-notes" class="muted" style="margin:0 0 0.5rem;font-size:0.75rem;white-space:pre-line" hidden></p>
         <label class="toggle-row" style="margin:0 0 0.45rem">

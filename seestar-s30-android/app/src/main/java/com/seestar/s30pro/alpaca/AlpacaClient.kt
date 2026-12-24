@@ -542,7 +542,7 @@ class AlpacaClient(
         else -> v.toString().take(48)
     }
 
-    fun rawGet(path: String, params: Map<String, Any>? = null, quiet: Boolean = false): JSONObject {
+    private fun rawGetOnce(path: String, params: Map<String, Any>?, quiet: Boolean): JSONObject {
         val tx = txSeq.incrementAndGet()
         val qs = StringBuilder("ClientID=$clientId&ClientTransactionID=$tx")
         params?.forEach { (k, v) ->
@@ -554,9 +554,8 @@ class AlpacaClient(
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
         conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("Connection", "keep-alive")
+        conn.setRequestProperty("Connection", "close")
         val t0 = System.nanoTime()
-        var okClose = false
         try {
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
@@ -566,7 +565,6 @@ class AlpacaClient(
                 if (!quiet) recordLog("GET", path, status, dtMs, tx, null, -1, body.take(180), "")
                 throw AlpacaException("HTTP $status on GET $path", statusCode = status)
             }
-            okClose = true
             val data = JSONObject(body)
             val errNum = data.optInt("ErrorNumber", 0)
             val errMsg = data.optString("ErrorMessage", "")
@@ -581,7 +579,15 @@ class AlpacaClient(
             if (!quiet) recordLog("GET", path, 0, dtMs, tx, null, -1, e.message ?: "Error", "")
             throw AlpacaException("Connection error on GET $path: ${e.message}")
         } finally {
-            if (!okClose) conn.disconnect()
+            conn.disconnect()
+        }
+    }
+
+    fun rawGet(path: String, params: Map<String, Any>? = null, quiet: Boolean = false): JSONObject {
+        return try {
+            rawGetOnce(path, params, quiet)
+        } catch (e: AlpacaException) {
+            if (e.statusCode == 0) rawGetOnce(path, params, quiet) else throw e
         }
     }
 
@@ -600,10 +606,9 @@ class AlpacaClient(
         conn.readTimeout = timeoutMs
         conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
         conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("Connection", "keep-alive")
+        conn.setRequestProperty("Connection", "close")
         conn.setFixedLengthStreamingMode(payload.size)
         val t0 = System.nanoTime()
-        var okClose = false
         try {
             BufferedOutputStream(conn.outputStream).use { it.write(payload) }
             val status = conn.responseCode
@@ -614,7 +619,6 @@ class AlpacaClient(
                 recordLog("PUT", path, status, dtMs, tx, null, -1, body.take(180), "")
                 throw AlpacaException("HTTP $status on PUT $path", statusCode = status)
             }
-            okClose = true
             val data = JSONObject(body)
             val errNum = data.optInt("ErrorNumber", 0)
             val errMsg = data.optString("ErrorMessage", "")
@@ -630,7 +634,7 @@ class AlpacaClient(
             recordLog("PUT", path, 0, dtMs, tx, null, -1, e.message ?: "Error", "")
             throw AlpacaException("Connection error on PUT $path: ${e.message}")
         } finally {
-            if (!okClose) conn.disconnect()
+            conn.disconnect()
         }
     }
 
@@ -711,9 +715,8 @@ class AlpacaClient(
         conn.connectTimeout = 15000
         conn.readTimeout = 45000
         conn.setRequestProperty("Accept", acceptHeader)
-        conn.setRequestProperty("Connection", "keep-alive")
+        conn.setRequestProperty("Connection", "close")
         val t0 = System.nanoTime()
-        var okClose = false
         try {
             val status = conn.responseCode
             val ctype = (conn.contentType ?: "").lowercase(Locale.ROOT)
@@ -726,14 +729,17 @@ class AlpacaClient(
                 recordLog("GET", path, status, dtMs, tx, null, -1, errBody, "")
                 throw AlpacaException("HTTP $status on GET $path: $errBody", statusCode = status)
             }
-            okClose = true
             val wantsBinary = acceptHeader.contains("imagebytes") &&
                 (ctype.contains("imagebytes") || (raw.size >= 44 && raw[0] != '{'.code.toByte()))
             if (wantsBinary) {
                 val rawW = if (raw.size >= 44) java.nio.ByteBuffer.wrap(raw, 32, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN).int else 0
                 val rawH = if (raw.size >= 44) java.nio.ByteBuffer.wrap(raw, 36, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int else 0
                 val img = if (fastMaxDim > 0) {
-                    FitsUtils.decodeImageBytesFast(raw, fastMaxDim, bayerHint)
+                    try {
+                        FitsUtils.decodeImageBytesFast(raw, fastMaxDim, bayerHint)
+                    } catch (_: Throwable) {
+                        FitsUtils.decodeImageBytes(raw, bayerHint)
+                    }
                 } else {
                     FitsUtils.decodeImageBytes(raw, bayerHint)
                 }
@@ -755,7 +761,7 @@ class AlpacaClient(
             }
             return Triple(img, raw.size, (img.width to img.height))
         } finally {
-            if (!okClose) conn.disconnect()
+            conn.disconnect()
         }
     }
 
@@ -1013,7 +1019,8 @@ class SeestarSession {
             val camsMap = JSONObject()
             for (camDev in camList) {
                 val cNum = camDev.optInt("deviceNumber", 0)
-                val cConn = c.safeGet("camera", cNum, "connected", false) == true
+                val cConnFirst = c.safeGet("camera", cNum, "connected", false) == true
+                val cConn = if (cConnFirst) true else (c.safeGet("camera", cNum, "connected", false) == true)
                 val cached = staticCamInfo[cNum]
                 val cName = cached?.optString("name")?.takeIf { it.isNotEmpty() }
                     ?: c.safeGet("camera", cNum, "name", camDev.optString("deviceName", "Camera $cNum")).toString()

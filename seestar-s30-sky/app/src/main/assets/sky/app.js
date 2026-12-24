@@ -74,11 +74,15 @@
       rows: 1,
       cols: 1,
       overlapPct: 20,
+      overlapYPct: 20,
       rotDeg: 0,
       guide: "thirds",
       offRaDeg: 0,
       offDecDeg: 0,
       panels: [],
+      selectedId: null,
+      panelSeq: 1,
+      customLayout: false,
     },
     planets: [],
     lastPlanetCalcMs: 0,
@@ -705,22 +709,27 @@
       ctx.restore();
     }
 
-    // Framing Assistant / Mosaic Overlay (S30 Pro Telephoto 4.6° × 2.6° — single or multi-panel)
+    // Framing Assistant / Mosaic Overlay (S30 Pro Telephoto 4.6° × 2.6° — arbitrary per-panel or grid)
     if (state.mosaic.enabled && state.mosaic.panels.length >= 1) {
       ctx.save();
       const fwPx = Math.max(14, 4.6 * DEG * scale);
       const fhPx = fwPx * (2.6 / 4.6);
-      const rotRad = (state.mosaic.rotDeg * DEG);
       const guide = state.mosaic.guide || "thirds";
       for (const panel of state.mosaic.panels) {
         const pp = projEq(panel.ra, panel.dec);
         if (!pp) continue;
+        const pRot = typeof panel.rotDeg === "number" ? panel.rotDeg : state.mosaic.rotDeg;
+        const isSel = state.mosaic.panels.length > 1 && panel.id === state.mosaic.selectedId;
         ctx.save();
         ctx.translate(pp.x, pp.y);
-        ctx.rotate(-rotRad);
-        ctx.fillStyle = night ? "rgba(255,80,80,0.08)" : "rgba(56,189,248,0.09)";
-        ctx.strokeStyle = night ? "rgba(255,110,110,0.9)" : "rgba(56,189,248,0.92)";
-        ctx.lineWidth = state.mosaic.panels.length === 1 ? 2.0 : 1.5;
+        ctx.rotate(-(pRot * DEG));
+        ctx.fillStyle = isSel
+          ? (night ? "rgba(255,100,100,0.20)" : "rgba(250,204,21,0.16)")
+          : (night ? "rgba(255,80,80,0.08)" : "rgba(56,189,248,0.09)");
+        ctx.strokeStyle = isSel
+          ? (night ? "#ff9595" : "#facc15")
+          : (night ? "rgba(255,110,110,0.9)" : "rgba(56,189,248,0.92)");
+        ctx.lineWidth = (state.mosaic.panels.length === 1 || isSel) ? 2.2 : 1.5;
         ctx.fillRect(-fwPx / 2, -fhPx / 2, fwPx, fhPx);
         ctx.strokeRect(-fwPx / 2, -fhPx / 2, fwPx, fhPx);
 
@@ -746,14 +755,14 @@
           }
           ctx.stroke();
         }
-        ctx.fillStyle = night ? "#ff9090" : "#e0f2fe";
+        ctx.fillStyle = isSel ? (night ? "#ffb4b4" : "#fef08a") : (night ? "#ff9090" : "#e0f2fe");
         ctx.font = "700 10px ui-monospace, monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         if (state.mosaic.panels.length > 1) {
           ctx.fillText(panel.label, 0, 0);
         } else if (fwPx >= 48) {
-          ctx.fillText(`FRAME 4.6°×2.6°${state.mosaic.rotDeg ? ` (${state.mosaic.rotDeg}°)` : ""}`, 0, -fhPx / 2 - 9);
+          ctx.fillText(`FRAME 4.6°×2.6°${pRot ? ` (${pRot}°)` : ""}`, 0, -fhPx / 2 - 9);
         }
         ctx.restore();
       }
@@ -1226,53 +1235,81 @@
     }
   }
 
-  function recomputeMosaicPanels() {
+  function selectedSkyPanel() {
     const m = state.mosaic;
-    const btnMos = $("btn-mosaic");
-    btnMos.setAttribute("aria-pressed", String(m.enabled));
-    const list = $("mosaic-panels");
-    const summary = $("mosaic-summary");
-    updateFrameFitBar();
-    if (!m.enabled) {
-      m.panels = [];
-      summary.textContent = "Turn on Single or Mosaic to frame on the star map.";
-      list.innerHTML = "";
-      render();
-      return;
-    }
+    if (!m.panels.length) return null;
+    return m.panels.find((p) => p.id === m.selectedId) || m.panels[0];
+  }
 
-    const anchor = mosaicAnchorEq();
-    const stepX = 4.6 * (1 - m.overlapPct / 100);
-    const stepY = 2.6 * (1 - m.overlapPct / 100);
-    const cosRot = Math.cos(m.rotDeg * DEG);
-    const sinRot = Math.sin(m.rotDeg * DEG);
-    const cosDec = Math.max(0.15, Math.cos(anchor.dec * DEG));
-
-    const panels = [];
-    let idx = 1;
-    for (let r = 0; r < m.rows; r++) {
-      for (let c = 0; c < m.cols; c++) {
-        const dx = (c - (m.cols - 1) / 2) * stepX;
-        const dy = ((m.rows - 1) / 2 - r) * stepY;
-        const rx = dx * cosRot - dy * sinRot;
-        const ry = dx * sinRot + dy * cosRot;
-        const pDec = Math.max(-89.5, Math.min(89.5, anchor.dec + ry));
-        const pRa = normHours(anchor.ra + (rx / cosDec) / 15);
-        panels.push({ label: m.rows * m.cols === 1 ? "Single Frame" : `P${idx++}`, ra: pRa, dec: pDec });
+  function syncSkyPanelUI() {
+    const m = state.mosaic;
+    const chips = $("sky-panel-chips");
+    const meta = $("sky-panel-meta");
+    const pRotEl = $("panel-rot-sky");
+    const pRotOut = $("out-panel-rot-sky");
+    if (chips) {
+      chips.innerHTML = "";
+      for (const p of m.panels) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "panel-chip";
+        b.textContent = p.label;
+        b.setAttribute("aria-pressed", String(p.id === m.selectedId));
+        b.addEventListener("click", () => {
+          m.selectedId = p.id;
+          syncSkyPanelUI();
+          render();
+        });
+        chips.appendChild(b);
       }
     }
-    m.panels = panels;
-    const totW = (4.6 + (m.cols - 1) * stepX).toFixed(1);
-    const totH = (2.6 + (m.rows - 1) * stepY).toFixed(1);
-    summary.textContent = panels.length === 1
-      ? `Single frame on ${anchor.name} · 4.6° × 2.6° (PA ${m.rotDeg}°)`
-      : `${panels.length} panels on ${anchor.name} · Total ~${totW}° × ${totH}°`;
+    const sel = selectedSkyPanel();
+    if (sel) {
+      const r = Math.round(sel.rotDeg || 0);
+      if (pRotEl) pRotEl.value = String(r);
+      if (pRotOut) pRotOut.textContent = `${r}°`;
+      if (meta) {
+        meta.textContent = m.panels.length > 1
+          ? `${sel.label} · Δ${Math.round((sel.dxDeg || 0) * 60)}′, ${Math.round((sel.dyDeg || 0) * 60)}′ · PA ${r}°`
+          : `Single Frame · PA ${r}° · Tap + Panel to build a custom mosaic.`;
+      }
+    } else if (meta) {
+      meta.textContent = "Select a panel to nudge or rotate individually.";
+    }
+  }
+
+  function updatePanelsWorldCoords(anchor) {
+    const cosDec = Math.max(0.15, Math.cos(anchor.dec * DEG));
+    for (const p of state.mosaic.panels) {
+      p.dec = Math.max(-89.5, Math.min(89.5, anchor.dec + (p.dyDeg || 0)));
+      p.ra = normHours(anchor.ra + ((p.dxDeg || 0) / cosDec) / 15);
+    }
+  }
+
+  function renderMosaicPanelList(anchor) {
+    const m = state.mosaic;
+    const list = $("mosaic-panels");
+    const summary = $("mosaic-summary");
+    if (m.panels.length === 1) {
+      summary.textContent = `Single frame on ${anchor.name} · 4.6° × 2.6° (PA ${Math.round(m.panels[0].rotDeg || 0)}°)`;
+    } else {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of m.panels) {
+        minX = Math.min(minX, (p.dxDeg || 0) - 2.3);
+        maxX = Math.max(maxX, (p.dxDeg || 0) + 2.3);
+        minY = Math.min(minY, (p.dyDeg || 0) - 1.3);
+        maxY = Math.max(maxY, (p.dyDeg || 0) + 1.3);
+      }
+      const totW = Math.max(4.6, maxX - minX).toFixed(1);
+      const totH = Math.max(2.6, maxY - minY).toFixed(1);
+      summary.textContent = `${m.panels.length} panels on ${anchor.name} · Overlap ${m.overlapPct}%/${m.overlapYPct}% · ~${totW}° × ${totH}°`;
+    }
 
     list.innerHTML = "";
-    for (const p of panels) {
+    for (const p of m.panels) {
       const row = document.createElement("div");
       row.className = "mosaic-panel-row";
-      row.innerHTML = `<div><strong>${escapeHtml(p.label)}</strong><div class="mono muted" style="font-size:0.72rem">RA ${escapeHtml(fmtRA(p.ra))} · Dec ${escapeHtml(fmtDec(p.dec))}</div></div><div class="mosaic-panel-actions"><button type="button" class="btn btn-surface btn-sm" data-pgo="${escapeHtml(p.label)}">GoTo</button><button type="button" class="btn btn-primary btn-sm" data-pshoot="${escapeHtml(p.label)}">Shoot</button></div>`;
+      row.innerHTML = `<div><strong>${escapeHtml(p.label)}${m.panels.length > 1 ? ` · PA ${Math.round(p.rotDeg || 0)}°` : ""}</strong><div class="mono muted" style="font-size:0.72rem">RA ${escapeHtml(fmtRA(p.ra))} · Dec ${escapeHtml(fmtDec(p.dec))}</div></div><div class="mosaic-panel-actions"><button type="button" class="btn btn-surface btn-sm" data-pgo="${escapeHtml(p.id)}">GoTo</button><button type="button" class="btn btn-primary btn-sm" data-pshoot="${escapeHtml(p.id)}">Shoot</button></div>`;
       row.querySelector("[data-pgo]").addEventListener("click", async () => {
         if (!state.connected) { $("mosaic-dialog").close(); $("connect-dialog").showModal(); return; }
         const res = await callNative("gotoTarget", p.ra, p.dec);
@@ -1284,11 +1321,69 @@
       });
       list.appendChild(row);
     }
+  }
+
+  function recomputeMosaicPanels(forceGrid = false) {
+    const m = state.mosaic;
+    const btnMos = $("btn-mosaic");
+    btnMos.setAttribute("aria-pressed", String(m.enabled));
+    const list = $("mosaic-panels");
+    const summary = $("mosaic-summary");
+    updateFrameFitBar();
+    if (!m.enabled) {
+      m.panels = [];
+      m.selectedId = null;
+      m.customLayout = false;
+      summary.textContent = "Turn on Single or Mosaic to frame on the star map.";
+      list.innerHTML = "";
+      syncSkyPanelUI();
+      render();
+      return;
+    }
+
+    const anchor = mosaicAnchorEq();
+    if (forceGrid || !m.customLayout || m.panels.length === 0) {
+      const ovX = Math.max(0, Math.min(60, m.overlapPct || 0));
+      const ovY = Math.max(0, Math.min(60, m.overlapYPct || 0));
+      const stepX = 4.6 * (1 - ovX / 100);
+      const stepY = 2.6 * (1 - ovY / 100);
+      const cosRot = Math.cos(m.rotDeg * DEG);
+      const sinRot = Math.sin(m.rotDeg * DEG);
+      const panels = [];
+      let idx = 1;
+      for (let r = 0; r < m.rows; r++) {
+        for (let c = 0; c < m.cols; c++) {
+          const dx = (c - (m.cols - 1) / 2) * stepX;
+          const dy = ((m.rows - 1) / 2 - r) * stepY;
+          const rx = dx * cosRot - dy * sinRot;
+          const ry = dx * sinRot + dy * cosRot;
+          const id = `p_${idx}`;
+          panels.push({
+            id,
+            label: m.rows * m.cols === 1 ? "Single Frame" : `P${idx}`,
+            dxDeg: rx,
+            dyDeg: ry,
+            rotDeg: m.rotDeg,
+            ra: anchor.ra,
+            dec: anchor.dec,
+          });
+          idx++;
+        }
+      }
+      m.panelSeq = idx;
+      m.panels = panels;
+      m.selectedId = panels[0]?.id || null;
+      m.customLayout = false;
+    }
+
+    updatePanelsWorldCoords(anchor);
+    syncSkyPanelUI();
+    renderMosaicPanelList(anchor);
     render();
   }
 
   $("btn-mosaic").addEventListener("click", () => {
-    recomputeMosaicPanels();
+    recomputeMosaicPanels(false);
     $("mosaic-dialog").showModal();
   });
   for (const ch of document.querySelectorAll(".chip[data-mos]")) {
@@ -1301,9 +1396,10 @@
         state.mosaic.enabled = true;
         state.mosaic.cols = Number(cStr) || 1;
         state.mosaic.rows = Number(rStr) || 1;
+        state.mosaic.customLayout = false;
       }
       for (const c of document.querySelectorAll(".chip[data-mos]")) c.setAttribute("aria-pressed", String(c === ch));
-      recomputeMosaicPanels();
+      recomputeMosaicPanels(true);
     });
   }
   for (const ch of document.querySelectorAll(".chip[data-fguide]")) {
@@ -1316,14 +1412,88 @@
   for (const nb of document.querySelectorAll("[data-fnudge]")) {
     nb.addEventListener("click", () => {
       const [dx, dy] = nb.dataset.fnudge.split(",").map(Number);
+      if (state.mosaic.enabled && state.mosaic.panels.length > 1) {
+        const sel = selectedSkyPanel();
+        if (sel) {
+          sel.dxDeg = Math.max(-15, Math.min(15, (sel.dxDeg || 0) + dx));
+          sel.dyDeg = Math.max(-15, Math.min(15, (sel.dyDeg || 0) + dy));
+          state.mosaic.customLayout = true;
+          const anchor = mosaicAnchorEq();
+          updatePanelsWorldCoords(anchor);
+          syncSkyPanelUI();
+          renderMosaicPanelList(anchor);
+          render();
+          return;
+        }
+      }
       state.mosaic.offRaDeg = Math.max(-5, Math.min(5, state.mosaic.offRaDeg + dx));
       state.mosaic.offDecDeg = Math.max(-5, Math.min(5, state.mosaic.offDecDeg + dy));
-      recomputeMosaicPanels();
+      recomputeMosaicPanels(false);
     });
   }
   $("btn-frame-reset-off")?.addEventListener("click", () => {
     state.mosaic.offRaDeg = 0; state.mosaic.offDecDeg = 0;
-    recomputeMosaicPanels();
+    recomputeMosaicPanels(false);
+  });
+  $("btn-sky-add-panel")?.addEventListener("click", () => {
+    const m = state.mosaic;
+    if (!m.enabled) {
+      m.enabled = true;
+      m.cols = 1; m.rows = 1;
+      recomputeMosaicPanels(true);
+    }
+    const base = selectedSkyPanel() || { dxDeg: 0, dyDeg: 0, rotDeg: m.rotDeg };
+    const stepX = 4.6 * (1 - (m.overlapPct || 0) / 100);
+    const id = `p_${m.panelSeq}`;
+    const label = `P${m.panelSeq++}`;
+    if (m.panels.length === 1 && m.panels[0].label === "Single Frame") m.panels[0].label = "P1";
+    const np = {
+      id,
+      label,
+      dxDeg: Math.max(-15, Math.min(15, Number(((base.dxDeg || 0) + Math.max(0.8, stepX * 0.65)).toFixed(2)))),
+      dyDeg: Math.max(-15, Math.min(15, Number(((base.dyDeg || 0) + 0.95).toFixed(2)))),
+      rotDeg: typeof base.rotDeg === "number" ? base.rotDeg : m.rotDeg,
+      ra: 0,
+      dec: 0,
+    };
+    m.panels.push(np);
+    m.selectedId = id;
+    m.customLayout = true;
+    const anchor = mosaicAnchorEq();
+    updatePanelsWorldCoords(anchor);
+    syncSkyPanelUI();
+    renderMosaicPanelList(anchor);
+    render();
+  });
+  $("btn-sky-del-panel")?.addEventListener("click", () => {
+    const m = state.mosaic;
+    if (m.panels.length <= 1) { showToast("Keep at least 1 panel."); return; }
+    m.panels = m.panels.filter((p) => p.id !== m.selectedId);
+    m.selectedId = m.panels[0]?.id || null;
+    m.customLayout = true;
+    const anchor = mosaicAnchorEq();
+    updatePanelsWorldCoords(anchor);
+    syncSkyPanelUI();
+    renderMosaicPanelList(anchor);
+    render();
+  });
+  $("btn-sky-reset-grid")?.addEventListener("click", () => {
+    state.mosaic.customLayout = false;
+    recomputeMosaicPanels(true);
+  });
+  $("panel-rot-sky")?.addEventListener("input", (e) => {
+    const v = Number(e.target.value) || 0;
+    $("out-panel-rot-sky").textContent = `${v}°`;
+    const sel = selectedSkyPanel();
+    if (sel) {
+      sel.rotDeg = v;
+      if (state.mosaic.panels.length > 1) state.mosaic.customLayout = true;
+      else state.mosaic.rotDeg = v;
+      const anchor = mosaicAnchorEq();
+      syncSkyPanelUI();
+      renderMosaicPanelList(anchor);
+      render();
+    }
   });
   $("btn-frame-zoom")?.addEventListener("click", () => {
     const anchor = mosaicAnchorEq();
@@ -1332,8 +1502,8 @@
     state.centerAlt = Math.max(-5, Math.min(89, hz.alt));
     state.centerAz = hz.az;
     state.hasCustomView = true;
-    state.fovDeg = state.mosaic.enabled && (state.mosaic.cols > 1 || state.mosaic.rows > 1)
-      ? Math.min(28, 7 * Math.max(state.mosaic.cols, state.mosaic.rows))
+    state.fovDeg = state.mosaic.enabled && state.mosaic.panels.length > 1
+      ? Math.min(34, 7 * Math.ceil(Math.sqrt(state.mosaic.panels.length)))
       : 9;
     $("mosaic-dialog").close();
     render();
@@ -1352,12 +1522,27 @@
   $("mos-overlap").addEventListener("input", (e) => {
     state.mosaic.overlapPct = Number(e.target.value);
     $("out-mos-overlap").textContent = `${state.mosaic.overlapPct}%`;
-    recomputeMosaicPanels();
+    if (state.mosaic.customLayout) {
+      renderMosaicPanelList(mosaicAnchorEq());
+      showToast("Custom panel layout kept — tap Reset Grid to apply overlap.");
+    } else {
+      recomputeMosaicPanels(true);
+    }
+  });
+  $("mos-overlap-y")?.addEventListener("input", (e) => {
+    state.mosaic.overlapYPct = Number(e.target.value);
+    $("out-mos-overlap-y").textContent = `${state.mosaic.overlapYPct}%`;
+    if (state.mosaic.customLayout) {
+      renderMosaicPanelList(mosaicAnchorEq());
+      showToast("Custom panel layout kept — tap Reset Grid to apply overlap.");
+    } else {
+      recomputeMosaicPanels(true);
+    }
   });
   $("mos-rot").addEventListener("input", (e) => {
     state.mosaic.rotDeg = Number(e.target.value);
     $("out-mos-rot").textContent = `${state.mosaic.rotDeg}°`;
-    recomputeMosaicPanels();
+    if (!state.mosaic.customLayout) recomputeMosaicPanels(true);
   });
 
   // Time scrubber
@@ -1593,6 +1778,19 @@
       badge.textContent = res.otaActive ? `v${shownVer} (OTA)` : `v${shownVer}`;
     }
 
+    let bannerAction = null;
+    const showSkyBanner = (text, label, action) => {
+      const b = $("sky-ota-ready-banner");
+      const t = $("sky-ota-ready-text");
+      const btn = $("btn-sky-ota-banner-apply");
+      if (!b || !t || !btn) return;
+      t.textContent = text;
+      btn.textContent = label;
+      btn.disabled = false;
+      bannerAction = action;
+      b.hidden = false;
+    };
+
     if (res.otaAvailable) {
       if (badge) badge.textContent = `UI v${res.otaLatestVersion}`;
       const sizeStr = res.otaSizeBytes ? ` (${fmtBytes(res.otaSizeBytes)})` : "";
@@ -1603,16 +1801,33 @@
       }
       if (btnOta) { btnOta.textContent = "Update Now"; btnOta.hidden = false; }
       if (btnInstall) btnInstall.hidden = true;
+      showSkyBanner(
+        `Sky live update v${res.otaLatestVersion} ready — no APK needed.`,
+        "Update Now",
+        async () => {
+          const btn = $("btn-sky-ota-banner-apply");
+          if (btn) btn.disabled = true;
+          const r = await callNative("applyOtaUpdate");
+          if (r?.ok) window.SkyNative?.reloadApp?.() || location.reload();
+          else { if (btn) btn.disabled = false; showToast(r?.error || "Live update failed.", true); }
+        }
+      );
       if (silent && skyAutoOtaEnabled() && window.SkyNative?.applyOtaUpdate) {
         callNative("applyOtaUpdate").then((r) => {
           if (r?.ok) {
+            const reloadNow = () => window.SkyNative?.reloadApp?.() || location.reload();
             if (btnOta) {
               btnOta.textContent = "Reload to Apply";
               btnOta.hidden = false;
-              btnOta.onclick = () => window.SkyNative?.reloadApp?.() || location.reload();
+              btnOta.onclick = reloadNow;
             }
-            if (status) status.textContent = `Live update v${r.appliedVersion} ready! Tap Reload to Apply.`;
-            showToast(`Sky live update v${r.appliedVersion} ready — tap Link → Reload.`, false);
+            if (status) status.textContent = `Live update v${r.appliedVersion} ready! Tap Apply Now.`;
+            showSkyBanner(
+              `Sky live update v${r.appliedVersion} ready — tap Apply Now.`,
+              "Apply Now",
+              reloadNow
+            );
+            showToast(`Sky live update v${r.appliedVersion} ready — tap Apply Now at top.`, false);
           }
         }).catch(() => {});
       } else if (!silent) {
@@ -1631,11 +1846,17 @@
       }
       if (btnOta) btnOta.hidden = true;
       if (btnInstall) { btnInstall.textContent = "APK ↗"; btnInstall.hidden = false; }
+      showSkyBanner(
+        `Sky native v${res.latestVersion} available — APK or Obtainium.`,
+        "Get APK ↗",
+        () => callNative("installAppUpdate")
+      );
       if (!silent) showToast(`Sky APK update v${res.latestVersion} available.`, false);
     } else if (res.ok || res.otaOk) {
       if (btnOta) btnOta.hidden = true;
       if (btnInstall) btnInstall.hidden = true;
       if (notes) notes.hidden = true;
+      if ($("sky-ota-ready-banner")) $("sky-ota-ready-banner").hidden = true;
       if (status) status.textContent = res.otaActive
         ? `Up to date on live UI v${res.activeOtaVersion} (native v${res.currentVersion}).`
         : `Up to date (v${res.currentVersion}).`;
@@ -1644,9 +1865,14 @@
       if (status) status.textContent = res.error || "Could not check GitHub Releases.";
       showToast(res.offline ? "Offline — connect to internet to check updates." : (res.error || "Update check failed."), true);
     }
+    window.__skyOtaBannerAction = bannerAction;
   }
 
   function bindSkyUpdater() {
+    $("btn-sky-ota-banner-apply")?.addEventListener("click", () => {
+      if (typeof window.__skyOtaBannerAction === "function") window.__skyOtaBannerAction();
+      else window.SkyNative?.reloadApp?.() || location.reload();
+    });
     const autoBox = $("opt-sky-auto-ota");
     if (autoBox) {
       autoBox.checked = skyAutoOtaEnabled();

@@ -1661,11 +1661,10 @@ dialog::backdrop {
   block-size: 76px;
   border-radius: 50%;
   padding: 3px;
-  background: conic-gradient(var(--accent) var(--prog, 0%), rgb(148 163 184 / 0.18) 0);
-  transition: background 0.2s linear;
+  background: transparent;
 }
 .shutter-ring.is-active {
-  background: conic-gradient(var(--warn) var(--prog, 0%), rgb(245 158 11 / 0.2) 0);
+  background: transparent;
 }
 .shutter-ring .shutter-btn {
   inline-size: 66px;
@@ -1956,10 +1955,10 @@ dialog::backdrop {
   block-size: 46px;
   border-radius: 50%;
   padding: 2.5px;
-  background: conic-gradient(var(--accent) var(--prog, 0%), rgb(148 163 184 / 0.22) 0);
+  background: transparent;
 }
 .mini-shutter-ring.is-active {
-  background: conic-gradient(var(--warn) var(--prog, 0%), rgb(245 158 11 / 0.25) 0);
+  background: transparent;
 }
 .mini-shutter {
   inline-size: 40px;
@@ -2504,6 +2503,61 @@ body.night-vision .cloud-alert-banner {
   border-color: var(--accent);
   color: var(--text);
 }
+.ota-ready-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.42rem 0.65rem;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ok) 15%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--ok) 55%, transparent);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.ota-ready-banner[hidden] {
+  display: none;
+}
+.mosaic-panel-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.panel-chip {
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--input);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.panel-chip[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.mosaic-edit-row {
+  display: flex;
+  gap: 0.25rem;
+  flex-wrap: nowrap;
+}
+.mosaic-edit-row .btn {
+  padding-inline: 0.45rem;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+.mosaic-panel-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
 
 
 
