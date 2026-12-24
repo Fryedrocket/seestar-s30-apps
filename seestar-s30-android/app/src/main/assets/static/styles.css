@@ -2138,6 +2138,11 @@ dialog::backdrop {
 .update-progress-wrap {
   margin: 0 0 0.6rem;
 }
+#update-progress-fill {
+  block-size: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--ok));
+  transition: inline-size 160ms ease;
+}
 #tab-more {
   position: relative;
 }
