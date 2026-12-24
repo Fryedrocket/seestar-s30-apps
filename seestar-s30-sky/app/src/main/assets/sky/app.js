@@ -1296,8 +1296,13 @@
     for (const s of servers) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "list-item";
-      btn.innerHTML = `<div><strong>${escapeHtml(s.serverName)}</strong><small class="mono">${escapeHtml(s.host)}:${Number(s.port)}</small></div><span class="badge is-up">Tap</span>`;
+      btn.className = "list-item disc-card";
+      const label = s.displayName || s.serverName || "Seestar S30 Pro";
+      const badge = s.modelBadge || "Alpaca";
+      const tags = Array.isArray(s.deviceTags) ? s.deviceTags : [];
+      const meta = [`${s.host}:${Number(s.port)}`, s.latencyMs ? `${s.latencyMs} ms` : ""].filter(Boolean).join(" · ");
+      const tagsHtml = tags.map((t) => `<span class="disc-tag">${escapeHtml(t)}</span>`).join("");
+      btn.innerHTML = `<div class="disc-left"><div class="disc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></div><div><div class="disc-title-row"><span class="disc-dot"></span><strong>${escapeHtml(label)}</strong><span class="disc-model-badge">${escapeHtml(badge)}</span></div><small class="mono muted">${escapeHtml(meta)}</small>${tagsHtml ? `<div class="disc-tags">${tagsHtml}</div>` : ""}</div></div><span class="badge is-up">Connect</span>`;
       btn.addEventListener("click", () => doConnect(s.host, s.port));
       list.appendChild(btn);
     }

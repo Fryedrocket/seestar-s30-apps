@@ -233,14 +233,29 @@ class SkyAlpacaClient(private val context: Context) {
         for ((h, p) in sorted) {
             try {
                 val net = if (isLoopback(h)) null else wifiNet
+                val t0 = System.currentTimeMillis()
                 rawGet(h, p, "/management/apiversions", net, 1800)
+                val latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 val desc = try { rawGet(h, p, "/management/v1/description", net, 1800).optJSONObject("Value") } catch (_: Throwable) { null }
                 val devs = try { rawGet(h, p, "/management/v1/configureddevices", net, 1800).optJSONArray("Value") } catch (_: Throwable) { null }
+                val hay = StringBuilder()
+                val mfg = desc?.optString("Manufacturer", "") ?: ""
+                val fwVer = desc?.optString("ManufacturerVersion", "") ?: ""
+                val rawName = desc?.optString("ServerName", "Alpaca Telescope") ?: "Alpaca Telescope"
+                hay.append(rawName).append(' ').append(mfg).append(' ')
+                var camCount = 0; var telCount = 0; var focCount = 0; var fwCount = 0
                 val fp = buildString {
                     if (devs != null) {
                         val ids = ArrayList<String>()
                         for (i in 0 until devs.length()) {
                             val d = devs.getJSONObject(i)
+                            hay.append(d.optString("DeviceName")).append(' ')
+                            when (d.optString("DeviceType").lowercase()) {
+                                "camera" -> camCount++
+                                "telescope" -> telCount++
+                                "focuser" -> focCount++
+                                "filterwheel" -> fwCount++
+                            }
                             ids.add(d.optString("UniqueID", "${d.optString("DeviceType")}:${d.optInt("DeviceNumber")}"))
                         }
                         ids.sort()
@@ -248,11 +263,31 @@ class SkyAlpacaClient(private val context: Context) {
                     }
                 }
                 if (fp.isNotEmpty() && !seenIds.add(fp)) continue
-                val name = desc?.optString("ServerName", "Alpaca Telescope") ?: "Alpaca Telescope"
+                val low = hay.toString().lowercase()
+                val (displayName, modelBadge) = when {
+                    low.contains("s30") && low.contains("pro") -> "Seestar S30 Pro" to "S30 Pro"
+                    low.contains("s30") && low.contains("plus") -> "Seestar S30 Plus" to "S30 Plus"
+                    low.contains("s30") && camCount >= 2 -> "Seestar S30 Pro" to "S30 Pro"
+                    low.contains("s30") -> "Seestar S30" to "S30"
+                    low.contains("s50") -> "Seestar S50" to "S50"
+                    low.contains("seestar") -> "ZWO Seestar" to "Seestar"
+                    else -> rawName.replace('_', ' ').trim().ifEmpty { "Alpaca Telescope" } to "Alpaca"
+                }
+                val tags = JSONArray()
+                if (camCount >= 2) tags.put("$camCount Cams") else if (camCount == 1) tags.put("Camera")
+                if (telCount > 0) tags.put("Mount")
+                if (focCount > 0) tags.put("Focus")
+                if (fwCount > 0) tags.put("Filter")
                 list.put(JSONObject().apply {
                     put("host", h)
                     put("port", p)
-                    put("serverName", if (name.lowercase().contains("seestar")) "Seestar S30 Pro" else name)
+                    put("serverName", displayName)
+                    put("displayName", displayName)
+                    put("modelBadge", modelBadge)
+                    put("deviceTags", tags)
+                    put("firmware", fwVer)
+                    put("latencyMs", latencyMs)
+                    put("rawServerName", rawName)
                 })
             } catch (_: Throwable) {}
         }

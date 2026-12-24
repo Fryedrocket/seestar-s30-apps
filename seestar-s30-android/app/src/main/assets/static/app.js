@@ -59,6 +59,11 @@
       showPrev: false,
       viewStack: false,
       stack: { active: false, frameCount: 0, rejectedCount: 0, totalExposureSec: 0, lastShiftX: 0, lastShiftY: 0, hasStack: false, align: true, maxHfd: 0 },
+      // Fast JPEG Cloud-Watch
+      fastLoop: false,
+      fastRunning: false,
+      fps: 0,
+      lastFrameMs: 0,
       // Stretch & Metadata
       stf: { black: 0.0, mid: 0.25, white: 1.0 },
       autoStf: { black: 0.0, mid: 0.25, white: 1.0 },
@@ -72,6 +77,12 @@
     hostLabel: "",
     viewMode: "dual",
     overlayMode: "off",
+    mosaicGrid: "1x1",
+    targetArcmin: 0,
+    framePaDeg: 0,
+    frameOverlapPct: 15,
+    tapFrameEnabled: false,
+    frameMarker: null,
     cfgCam: 0,
     stackCam: 0,
     devices: { telescope: [], camera: [], focuser: [], filterwheel: [], switch: [] },
@@ -350,13 +361,15 @@
   }
   $("btn-preset-cloudwatch").addEventListener("click", () => {
     const cs = state.cams[1];
-    cs.exp = 1.0; cs.gain = 120; cs.bin = 2; cs.light = true; cs.loop = true;
-    $("exp-duration").value = "1.0"; $("exp-gain").value = "120"; $("exp-bin").value = "2"; $("exp-light").value = "true";
+    cs.exp = 0.5; cs.gain = 140; cs.bin = 2; cs.light = true; cs.loop = false; cs.fastLoop = true;
+    $("exp-duration").value = "0.5"; $("exp-gain").value = "140"; $("exp-bin").value = "2"; $("exp-light").value = "true";
+    const fb = $("btn-fast-1");
+    if (fb) fb.setAttribute("aria-pressed", "true");
     syncCamStripLabels(1);
     persistCamPrefs();
     $("settings-dialog").close();
-    showToast("Wide-Angle Cloud-Watch active (1s · G120 · Loop)");
-    if (state.attached && !cs.exposing) triggerExposure(1);
+    showToast("⚡ Fast Cloud-Watch active (0.5s · G140 · Bin 2×2 · JPEG)");
+    if (state.attached) runFastLoop(1);
   });
 
   // ---- Independent Loop, Shutter & Stack Buttons ----
@@ -375,6 +388,96 @@
       }
     });
   }
+
+  function updateFpsChip(id, fps, ms) {
+    const el = $(`cam-fps-${id}`);
+    if (!el) return;
+    if (!fps && !ms) { el.hidden = true; return; }
+    el.hidden = false;
+    el.textContent = fps > 0 ? `${fps.toFixed(1)} fps · ${ms}ms` : `${ms}ms`;
+  }
+
+  async function runFastLoop(id) {
+    const cs = state.cams[id];
+    if (cs.fastRunning) return;
+    cs.fastRunning = true;
+    while (cs.fastLoop && state.attached) {
+      const t0 = performance.now();
+      try {
+        const exp = Math.min(2.0, Math.max(0.05, Number(cs.exp || 0.5)));
+        const gain = Number(cs.gain || 140);
+        const bin = Number(cs.bin >= 2 ? cs.bin : 2);
+        const qs = new URLSearchParams({
+          cam: String(id),
+          expose: "1",
+          exp: String(exp),
+          gain: String(gain),
+          bin: String(bin),
+          maxDim: id === 1 ? "720" : "960",
+          quality: "76",
+        });
+        const resp = await fetch(`/api/camera/fast.jpg?${qs.toString()}`, { cache: "no-store" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = url;
+        });
+        cs.prevImageObj = cs.imageObj;
+        cs.imageObj = img;
+        cs.frameLoaded = true;
+        const empty = $(`preview-empty-${id}`);
+        if (empty) empty.hidden = true;
+        const dtMs = Math.max(1, Math.round(performance.now() - t0));
+        cs.lastFrameMs = dtMs;
+        cs.fps = 1000 / dtMs;
+        updateFpsChip(id, cs.fps, dtMs);
+        const alertHdr = resp.headers.get("X-Cloud-Alert");
+        const alertEl = $("cloud-alert-banner");
+        if (alertEl && id === 1) alertEl.hidden = alertHdr !== "1";
+        drawPreviewCanvas(id);
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+      } catch (e) {
+        if (!cs.fastLoop) break;
+        await new Promise((r) => setTimeout(r, 450));
+      }
+    }
+    cs.fastRunning = false;
+    if (!cs.fastLoop) updateFpsChip(id, 0, 0);
+  }
+
+  for (const b of document.querySelectorAll("[data-fast-cam]")) {
+    b.addEventListener("click", () => {
+      const id = Number(b.dataset.fastCam);
+      const cs = state.cams[id];
+      cs.fastLoop = !cs.fastLoop;
+      if (cs.fastLoop) {
+        if (!state.attached) { cs.fastLoop = false; $("connect-dialog").showModal(); return; }
+        cs.loop = false;
+        cs.bin = cs.bin >= 2 ? cs.bin : 2;
+        if (cs.exp > 1.0) cs.exp = 0.5;
+        b.setAttribute("aria-pressed", "true");
+        syncCamStripLabels(id);
+        showToast(`⚡ Fast JPEG ${id === 1 ? "Cloud Watch" : "Live"} (${fmtExp(cs.exp)} · Bin ${cs.bin}×${cs.bin})`);
+        runFastLoop(id);
+      } else {
+        b.setAttribute("aria-pressed", "false");
+        updateFpsChip(id, 0, 0);
+        showToast(`Fast ${id === 1 ? "Wide" : "Tele"} stream stopped.`);
+      }
+    });
+  }
+
+  $("btn-clear-sky-reset")?.addEventListener("click", async () => {
+    try {
+      await apiPost("/api/cloudwatch/baseline", { deviceNumber: 1 });
+      $("cloud-alert-banner").hidden = true;
+      showToast("Clear-sky brightness baseline updated.");
+    } catch (e) { showToast(e.message, true); }
+  });
 
   for (const b of document.querySelectorAll("[data-shutter-cam]")) {
     b.addEventListener("click", () => {
@@ -516,9 +619,17 @@
   });
 
   // ---- Framing Assistant ----
-  $("btn-quick-frame").addEventListener("click", () => {
+  function refreshFrameClearance() {
     const tel = state.latestStatus?.telescope;
-    $("frame-pointing").textContent = tel?.connected ? `${tel.alt.toFixed(0)}° / ${tel.az.toFixed(0)}°` : "--";
+    const el = $("frame-pointing");
+    if (!el) return;
+    if (!tel?.connected) { el.textContent = "--"; return; }
+    const alt = Number(tel.alt || 0);
+    const label = alt >= 30 ? "Good" : alt >= 15 ? "Fair" : "Low ⚠";
+    el.textContent = `${alt.toFixed(0)}° (${label})`;
+  }
+  $("btn-quick-frame").addEventListener("click", () => {
+    refreshFrameClearance();
     $("framing-dialog").showModal();
   });
   $("btn-dlg-toggle-stretch").addEventListener("click", () => {
@@ -536,6 +647,74 @@
       drawPreviewCanvas(1);
     });
   }
+  $("frame-mosaic-grid")?.addEventListener("change", (e) => {
+    state.mosaicGrid = e.target.value;
+    if (state.mosaicGrid !== "1x1" && state.overlayMode === "off") {
+      state.overlayMode = "mosaic";
+      for (const b of document.querySelectorAll("[data-overlay-mode]")) b.setAttribute("aria-pressed", String(b.dataset.overlayMode === "mosaic"));
+    }
+    drawPreviewCanvas(0); drawPreviewCanvas(1);
+  });
+  $("frame-target-size")?.addEventListener("change", (e) => {
+    state.targetArcmin = Number(e.target.value || 0);
+    drawPreviewCanvas(0); drawPreviewCanvas(1);
+  });
+  $("frame-pa")?.addEventListener("input", (e) => {
+    state.framePaDeg = Number(e.target.value || 0);
+    $("out-frame-pa").textContent = `${state.framePaDeg}°`;
+    drawPreviewCanvas(0); drawPreviewCanvas(1);
+  });
+  $("frame-overlap")?.addEventListener("input", (e) => {
+    state.frameOverlapPct = Number(e.target.value || 15);
+    $("out-frame-overlap").textContent = `${state.frameOverlapPct}%`;
+    drawPreviewCanvas(0); drawPreviewCanvas(1);
+  });
+  $("opt-tap-frame")?.addEventListener("change", (e) => {
+    state.tapFrameEnabled = !!e.target.checked;
+    if (!state.tapFrameEnabled) {
+      state.frameMarker = null;
+      $("frame-marker-bar").hidden = true;
+      drawPreviewCanvas(0); drawPreviewCanvas(1);
+    } else {
+      showToast("Tap anywhere on Wide or Tele preview to place a framing marker.");
+    }
+  });
+  for (const id of [0, 1]) {
+    $(`preview-canvas-${id}`)?.addEventListener("click", (ev) => {
+      if (!state.tapFrameEnabled) return;
+      const cv = ev.currentTarget;
+      const r = cv.getBoundingClientRect();
+      const nx = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+      const ny = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+      const fovW = id === 1 ? 63.0 : 4.6;
+      const fovH = id === 1 ? 35.0 : 2.6;
+      const dAz = (nx - 0.5) * fovW;
+      const dAlt = (0.5 - ny) * fovH;
+      state.frameMarker = { cam: id, nx, ny, dAz, dAlt };
+      const bar = $("frame-marker-bar");
+      $("frame-marker-readout").textContent = `ΔAz ${dAz >= 0 ? "+" : ""}${dAz.toFixed(1)}° · ΔAlt ${dAlt >= 0 ? "+" : ""}${dAlt.toFixed(1)}°`;
+      bar.hidden = false;
+      drawPreviewCanvas(0); drawPreviewCanvas(1);
+    });
+  }
+  $("btn-clear-marker")?.addEventListener("click", () => {
+    state.frameMarker = null;
+    $("frame-marker-bar").hidden = true;
+    drawPreviewCanvas(0); drawPreviewCanvas(1);
+  });
+  $("btn-nudge-marker")?.addEventListener("click", async () => {
+    const m = state.frameMarker;
+    if (!m) return;
+    try {
+      const rateAz = Math.sign(m.dAz) * Math.min(4.0, Math.max(0.25, Math.abs(m.dAz) / 2.0));
+      const rateAlt = Math.sign(m.dAlt) * Math.min(4.0, Math.max(0.25, Math.abs(m.dAlt) / 2.0));
+      if (Math.abs(m.dAz) > 0.1) await apiPost("/api/telescope/moveaxis", { axis: 0, rate: Number(rateAz.toFixed(2)) });
+      setTimeout(() => apiPost("/api/telescope/moveaxis", { axis: 0, rate: 0 }).catch(() => {}), 850);
+      if (Math.abs(m.dAlt) > 0.1) await apiPost("/api/telescope/moveaxis", { axis: 1, rate: Number(rateAlt.toFixed(2)) });
+      setTimeout(() => apiPost("/api/telescope/moveaxis", { axis: 1, rate: 0 }).catch(() => {}), 850);
+      showToast(`Nudging toward marker (ΔAz ${m.dAz.toFixed(1)}°, ΔAlt ${m.dAlt.toFixed(1)}°)`);
+    } catch (e) { showToast(e.message, true); }
+  });
   for (const pad of document.querySelectorAll(".frame-pad[data-axis]")) {
     pad.addEventListener("click", async () => {
       try {
@@ -670,13 +849,15 @@
     const canvas = $(`preview-canvas-${id}`);
     const cs = state.cams[id];
     const srcImg = cs?.showPrev && cs?.prevImageObj ? cs.prevImageObj : cs?.imageObj;
-    if (!canvas || !srcImg) return;
+    if (!canvas) return;
     const ctx = canvas.getContext("2d");
     const w = canvas.width, h = canvas.height;
     ctx.clearRect(0, 0, w, h);
-    ctx.filter = isNightVision() ? "grayscale(100%) sepia(100%) hue-rotate(-50deg) saturate(420%) brightness(0.75)" : "none";
-    ctx.drawImage(srcImg, 0, 0, w, h);
-    ctx.filter = "none";
+    if (srcImg) {
+      ctx.filter = isNightVision() ? "grayscale(100%) sepia(100%) hue-rotate(-50deg) saturate(420%) brightness(0.75)" : "none";
+      ctx.drawImage(srcImg, 0, 0, w, h);
+      ctx.filter = "none";
+    }
 
     if (cs.showPrev && cs.prevImageObj) {
       ctx.save();
@@ -687,30 +868,39 @@
     }
 
     const mode = state.overlayMode;
-    if (mode !== "off") {
-      const cx = w / 2, cy = h / 2;
-      const night = isNightVision();
+    const cx = w / 2, cy = h / 2;
+    const night = isNightVision();
+    const paRad = ((state.framePaDeg || 0) * Math.PI) / 180;
+    const showTeleBox = (mode === "telebox" || mode === "all") && id === 1;
+    const showMosaic = (mode === "mosaic" || mode === "all") && state.mosaicGrid !== "1x1";
+    const showCross = mode === "cross" || mode === "bullseye" || mode === "all";
+    const showBullseye = mode === "bullseye";
+    const showThirds = mode === "thirds";
+    const showGolden = mode === "golden";
+    const targetMin = Number(state.targetArcmin || 0);
+
+    if (mode !== "off" || targetMin > 0 || state.frameMarker?.cam === id) {
       ctx.save();
-      ctx.strokeStyle = night ? "rgba(255,80,80,0.68)" : "rgba(56,189,248,0.68)";
+      ctx.strokeStyle = night ? "rgba(255,80,80,0.7)" : "rgba(56,189,248,0.72)";
       ctx.lineWidth = 1.6;
-      if (mode === "cross" || mode === "bullseye") {
+      if (showCross) {
         ctx.beginPath();
         ctx.moveTo(cx - 56, cy); ctx.lineTo(cx - 12, cy);
         ctx.moveTo(cx + 12, cy); ctx.lineTo(cx + 56, cy);
         ctx.moveTo(cx, cy - 56); ctx.lineTo(cx, cy - 12);
         ctx.moveTo(cx, cy + 12); ctx.lineTo(cx, cy + 56);
         ctx.stroke();
-        ctx.beginPath(); ctx.arc(cx, cy, 26, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(cx, cy, 24, 0, Math.PI * 2); ctx.stroke();
       }
-      if (mode === "bullseye") {
+      if (showBullseye) {
         ctx.setLineDash([6, 6]);
-        ctx.strokeStyle = night ? "rgba(255,80,80,0.42)" : "rgba(56,189,248,0.42)";
+        ctx.strokeStyle = night ? "rgba(255,80,80,0.44)" : "rgba(56,189,248,0.44)";
         ctx.beginPath(); ctx.arc(cx, cy, 90, 0, Math.PI * 2); ctx.stroke();
         ctx.beginPath(); ctx.arc(cx, cy, 175, 0, Math.PI * 2); ctx.stroke();
         ctx.setLineDash([]);
       }
-      if (mode === "thirds") {
-        ctx.strokeStyle = night ? "rgba(255,80,80,0.38)" : "rgba(148,163,184,0.42)";
+      if (showThirds) {
+        ctx.strokeStyle = night ? "rgba(255,80,80,0.38)" : "rgba(148,163,184,0.44)";
         ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.moveTo(w / 3, 0); ctx.lineTo(w / 3, h);
@@ -719,9 +909,9 @@
         ctx.moveTo(0, (2 * h) / 3); ctx.lineTo(w, (2 * h) / 3);
         ctx.stroke();
       }
-      if (mode === "golden") {
+      if (showGolden) {
         const g1 = 0.382, g2 = 0.618;
-        ctx.strokeStyle = night ? "rgba(255,140,80,0.45)" : "rgba(250,204,21,0.45)";
+        ctx.strokeStyle = night ? "rgba(255,140,80,0.46)" : "rgba(250,204,21,0.46)";
         ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.moveTo(w * g1, 0); ctx.lineTo(w * g1, h);
@@ -730,17 +920,97 @@
         ctx.moveTo(0, h * g2); ctx.lineTo(w, h * g2);
         ctx.stroke();
       }
-      if (mode === "telebox" && id === 1) {
-        // Exact Telephoto (4.6°×2.6°) inside Wide-Angle (63°×35°)
+      if (showTeleBox) {
+        // Exact Telephoto (4.6°×2.6°) inside Wide-Angle (63°×35°), rotated by PA
         const bw = w * (4.6 / 63);
         const bh = h * (2.6 / 35);
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(paRad);
         ctx.strokeStyle = night ? "#ff6868" : "#facc15";
         ctx.lineWidth = 2.2;
-        ctx.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh);
+        ctx.strokeRect(-bw / 2, -bh / 2, bw, bh);
+        // Subtle corner ticks for visibility
+        const tk = 10;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-bw / 2 - 4, -bh / 2 - 4 + tk); ctx.lineTo(-bw / 2 - 4, -bh / 2 - 4); ctx.lineTo(-bw / 2 - 4 + tk, -bh / 2 - 4);
+        ctx.moveTo(bw / 2 + 4 - tk, -bh / 2 - 4); ctx.lineTo(bw / 2 + 4, -bh / 2 - 4); ctx.lineTo(bw / 2 + 4, -bh / 2 - 4 + tk);
+        ctx.moveTo(-bw / 2 - 4, bh / 2 + 4 - tk); ctx.lineTo(-bw / 2 - 4, bh / 2 + 4); ctx.lineTo(-bw / 2 - 4 + tk, bh / 2 + 4);
+        ctx.moveTo(bw / 2 + 4 - tk, bh / 2 + 4); ctx.lineTo(bw / 2 + 4, bh / 2 + 4); ctx.lineTo(bw / 2 + 4, bh / 2 + 4 - tk);
+        ctx.stroke();
         ctx.fillStyle = night ? "#ff8888" : "#facc15";
         ctx.font = "700 13px ui-monospace, monospace";
         ctx.textAlign = "center";
-        ctx.fillText("TELE 4.6°×2.6°", cx, cy - bh / 2 - 8);
+        ctx.fillText(`TELE 4.6°×2.6°${state.framePaDeg ? ` (${state.framePaDeg}°)` : ""}`, 0, -bh / 2 - 10);
+        ctx.restore();
+      }
+      if (showMosaic) {
+        const [cols, rows] = state.mosaicGrid.split("x").map(Number);
+        const ov = Math.max(0.05, Math.min(0.4, (state.frameOverlapPct || 15) / 100));
+        const cellW = id === 1 ? w * (4.6 / 63) : (w * 0.72) / Math.max(1, cols - (cols - 1) * ov);
+        const cellH = id === 1 ? h * (2.6 / 35) : (h * 0.72) / Math.max(1, rows - (rows - 1) * ov);
+        const stepX = cellW * (1 - ov);
+        const stepY = cellH * (1 - ov);
+        const totalW = cellW + (cols - 1) * stepX;
+        const totalH = cellH + (rows - 1) * stepY;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(paRad);
+        ctx.strokeStyle = night ? "rgba(255,110,110,0.85)" : "rgba(56,189,248,0.88)";
+        ctx.fillStyle = night ? "rgba(255,130,130,0.9)" : "rgba(186,230,253,0.92)";
+        ctx.lineWidth = 1.6;
+        ctx.font = "700 12px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        let idx = 1;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const x = -totalW / 2 + c * stepX;
+            const y = -totalH / 2 + r * stepY;
+            ctx.strokeRect(x, y, cellW, cellH);
+            if (cellW > 32 && cellH > 20) ctx.fillText(`P${idx}`, x + cellW / 2, y + cellH / 2);
+            idx++;
+          }
+        }
+        ctx.restore();
+      }
+      if (targetMin > 0) {
+        const fovMinW = id === 1 ? 63 * 60 : 4.6 * 60;
+        const rx = Math.max(8, (targetMin / fovMinW) * w * 0.5);
+        ctx.save();
+        ctx.setLineDash([7, 5]);
+        ctx.strokeStyle = night ? "rgba(255,140,120,0.8)" : "rgba(52,211,153,0.85)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = night ? "#ff9999" : "#6ee7b7";
+        ctx.font = "700 12px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(`${targetMin}′ target`, cx, cy + rx + 14);
+        ctx.restore();
+      }
+      if (state.frameMarker && state.frameMarker.cam === id) {
+        const mx = state.frameMarker.nx * w;
+        const my = state.frameMarker.ny * h;
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = night ? "#ff8080" : "#38bdf8";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(mx, my); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(mx, my, 12, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(mx - 18, my); ctx.lineTo(mx + 18, my);
+        ctx.moveTo(mx, my - 18); ctx.lineTo(mx, my + 18);
+        ctx.stroke();
+        ctx.fillStyle = night ? "#ff9999" : "#bae6fd";
+        ctx.font = "700 12px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(`Δ${state.frameMarker.dAz.toFixed(1)}°, ${state.frameMarker.dAlt.toFixed(1)}°`, mx, my - 22);
+        ctx.restore();
       }
       ctx.restore();
     }
@@ -1353,7 +1623,12 @@
       for (const s of servers) {
         const btn = document.createElement("button");
         btn.type = "button"; btn.className = "discovery-item";
-        btn.innerHTML = `<div><strong>${escapeHtml(s.serverName || "Seestar S30 Pro")}</strong><small class="mono">${escapeHtml(s.host)}:${Number(s.port)}</small></div><span class="badge badge-ok">Connect</span>`;
+        const label = s.displayName || s.serverName || "Seestar S30 Pro";
+        const badge = s.modelBadge || (s.isSeestar ? "S30 Pro" : "Alpaca");
+        const tags = Array.isArray(s.deviceTags) ? s.deviceTags : [];
+        const meta = [`${s.host}:${Number(s.port)}`, s.latencyMs ? `${s.latencyMs} ms` : "", s.firmware ? `fw ${s.firmware}` : ""].filter(Boolean).join(" · ");
+        const tagsHtml = tags.map((t) => `<span class="disc-tag">${escapeHtml(t)}</span>`).join("");
+        btn.innerHTML = `<div class="disc-left"><div class="disc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></div><div class="disc-info"><div class="disc-title-row"><span class="disc-dot"></span><strong>${escapeHtml(label)}</strong><span class="disc-model-badge">${escapeHtml(badge)}</span></div><small class="mono muted">${escapeHtml(meta)}</small>${tagsHtml ? `<div class="disc-tags">${tagsHtml}</div>` : ""}</div></div><span class="badge badge-ok">Connect</span>`;
         btn.addEventListener("click", () => connectManual(s.host, s.port));
         box.appendChild(btn);
       }
@@ -1374,6 +1649,12 @@
   async function disconnectAll() {
     try {
       state.cams[0].loop = false; state.cams[1].loop = false;
+      state.cams[0].fastLoop = false; state.cams[1].fastLoop = false;
+      for (const id of [0, 1]) {
+        const fb = $(`btn-fast-${id}`);
+        if (fb) fb.setAttribute("aria-pressed", "false");
+        updateFpsChip(id, 0, 0);
+      }
       state.seq.active = false; renderSeqBanner();
       const data = await apiPost("/api/disconnect");
       applySession(data.session);

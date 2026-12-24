@@ -172,7 +172,7 @@ object Lx200Protocol {
             body == "Gt" -> formatDec(mount.getSiteLat(), false)
             body == "Gg" -> formatSiteLon(mount.getSiteLon())
             body == "GVP" -> "LX200#"
-            body == "GVN" -> "3.1.1#"
+            body == "GVN" -> "3.2.0#"
             body == "GVD" -> "Dec 22 2026#"
             body == "GVT" -> "00:00:00#"
             body == "GVF" -> "Seestar S30 Pro#"

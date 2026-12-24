@@ -700,6 +700,22 @@ object FitsUtils {
         return baos.toByteArray()
     }
 
+    fun encodeJpeg(
+        img: DecodedImage,
+        black: Double,
+        mid: Double,
+        white: Double,
+        maxDim: Int = 960,
+        quality: Int = 78
+    ): ByteArray {
+        val (dstW, dstH, argb) = ImageMath.renderArgb(img, black, mid, white, maxDim)
+        val bmp = Bitmap.createBitmap(argb, dstW, dstH, Bitmap.Config.ARGB_8888)
+        val baos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(45, 95), baos)
+        bmp.recycle()
+        return baos.toByteArray()
+    }
+
     fun encodeFits(img: DecodedImage, headers: Map<String, Any?>): ByteArray =
         ImageMath.encodeFits(img, headers)
 }

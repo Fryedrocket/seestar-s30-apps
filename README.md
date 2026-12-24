@@ -6,15 +6,15 @@ Standalone Android apps for controlling and navigating the **ZWO Seestar S30 Pro
 
 | App | Package | Version | Purpose |
 | --- | --- | --- | --- |
-| **S30 Pro Alpaca** | `com.seestar.s30pro.alpaca` | `3.1.1` (`versionCode 13`) | Independent dual-camera control (`IMX585` tele + `IMX586` wide), live stacking, hyperbolic/parabolic autofocus, framing assistant (`Tele Box`), internal storage browser, LX200 TCP bridge (`port 4030`), and GitHub update checker |
-| **S30 Pro Sky** | `com.seestar.s30pro.sky` | `2.1.1` (`versionCode 5`) | Companion offline planetarium (`M1–M110` + NGC/IC), AR compass aiming, mosaic framing planner, 24h altitude curve, Telrad circles, direct Alpaca GoTo/Sync, and GitHub update checker |
+| **S30 Pro Alpaca** | `com.seestar.s30pro.alpaca` | `3.2.0` (`versionCode 14`) | Rich device discovery, **Fast JPEG Cloud-Watch** (`⚡ Fast` + FPS/ms pill + Cloud Alert), independent dual cameras, live stacking, hyperbolic autofocus, upgraded **Framing Assistant** (Mosaic + PA + Target reticle + Tap-to-Frame), storage browser, LX200 bridge (`port 4030`), and Play-Protect-safe GitHub update checker |
+| **S30 Pro Sky** | `com.seestar.s30pro.sky` | `2.2.0` (`versionCode 6`) | Rich device discovery, offline planetarium (`M1–M110` + NGC/IC), AR compass aiming, mosaic framing planner, 24h altitude curve, Telrad circles, direct Alpaca GoTo/Sync, and Play-Protect-safe GitHub update checker |
 
 ## First-Time Install
 
 1. Open [Releases](https://github.com/Fryedrocket/seestar-s30-apps/releases/latest) on your Android phone.
 2. Download and install:
-   - `seestar-s30-alpaca-3.1.1.apk`
-   - `seestar-s30-sky-2.1.1.apk`
+   - `seestar-s30-alpaca-3.2.0.apk`
+   - `seestar-s30-sky-2.2.0.apk`
 
 ## Update Checking (Play-Protect-Safe)
 

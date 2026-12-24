@@ -569,4 +569,66 @@ dialog::backdrop { background: rgb(0 2 8 / 0.72); }
   transition: inline-size 160ms ease;
 }
 
+.disc-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.disc-left {
+  display: flex;
+  align-items: center;
+  gap: 0.58rem;
+  min-inline-size: 0;
+  flex: 1;
+}
+.disc-icon {
+  inline-size: 34px;
+  block-size: 34px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.disc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+.disc-dot {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--ok, #22c55e);
+  flex-shrink: 0;
+}
+.disc-model-badge {
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 0.06rem 0.34rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.disc-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.22rem;
+  margin-top: 0.14rem;
+}
+.disc-tag {
+  font-size: 0.6rem;
+  padding: 0.04rem 0.3rem;
+  border-radius: 5px;
+  background: var(--input);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+
 

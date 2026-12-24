@@ -2157,5 +2157,138 @@ dialog::backdrop {
   box-shadow: 0 0 8px var(--accent);
 }
 
+/* Rich Telescope Discovery Cards */
+.discovery-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.68rem 0.78rem;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, var(--card));
+  text-align: left;
+  inline-size: 100%;
+}
+.disc-left {
+  display: flex;
+  align-items: center;
+  gap: 0.62rem;
+  min-inline-size: 0;
+  flex: 1;
+}
+.disc-icon {
+  inline-size: 36px;
+  block-size: 36px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.disc-info {
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+}
+.disc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+  flex-wrap: wrap;
+}
+.disc-dot {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 6px var(--ok);
+  flex-shrink: 0;
+}
+.disc-model-badge {
+  font-size: 0.64rem;
+  font-weight: 700;
+  padding: 0.08rem 0.36rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.disc-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.24rem;
+  margin-top: 0.1rem;
+}
+.disc-tag {
+  font-size: 0.62rem;
+  padding: 0.06rem 0.34rem;
+  border-radius: 6px;
+  background: var(--input);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+/* Fast Cloud-Watch & Framing Assistant extras */
+.hud-fps {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  font-weight: 700;
+}
+.cam-toggle-btn[data-fast-cam][aria-pressed="true"] {
+  background: color-mix(in srgb, #f59e0b 22%, transparent);
+  color: #fbbf24;
+  border-color: color-mix(in srgb, #f59e0b 55%, transparent);
+}
+body.night-vision .cam-toggle-btn[data-fast-cam][aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.cloud-alert-banner,
+.frame-marker-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.48rem;
+  padding: 0.45rem 0.68rem;
+  border-radius: 10px;
+  font-size: 0.78rem;
+}
+.cloud-alert-banner {
+  background: color-mix(in srgb, #f59e0b 16%, var(--card));
+  border: 1px solid color-mix(in srgb, #f59e0b 55%, transparent);
+  color: #fde68a;
+}
+body.night-vision .cloud-alert-banner {
+  background: color-mix(in srgb, var(--accent) 16%, var(--card));
+  border-color: var(--accent);
+  color: var(--text);
+}
+.frame-marker-bar {
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.frame-marker-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.overlay-seg.is-four {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+}
+.cam-ctrl-bar {
+  gap: 0.28rem;
+}
+.cam-toggle-btn {
+  padding-inline: 0.34rem;
+}
+
+
 
 

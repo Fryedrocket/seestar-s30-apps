@@ -34,10 +34,16 @@ class LocalWebServer(private val context: Context) {
     private val watchingFlags = ConcurrentHashMap<Int, AtomicBoolean>()
     private val lastPullErrors = ConcurrentHashMap<Int, String>()
     private val lastExposureSec = ConcurrentHashMap<Int, Double>()
+    private val lastFastGain = ConcurrentHashMap<Int, Int>()
+    private val lastFastBin = ConcurrentHashMap<Int, Int>()
+    private val lastFastFrameMs = ConcurrentHashMap<Int, Long>()
+    private val clearSkyBaseline = ConcurrentHashMap<Int, Double>()
+    private val cloudHistory = ConcurrentHashMap<Int, java.util.ArrayDeque<Double>>()
+    private val cloudAlertFlags = ConcurrentHashMap<Int, Boolean>()
     private val liveStack = LiveStackManager()
 
     private val autoFocus = AutoFocusEngine(session) { cam ->
-        fetchAndCache(cam, force = true)
+        fetchAndCache(cam, force = true, fast = false)
     }
 
     // Cached mount telemetry so SkySafari/Stellarium LX200 polling never floods the Seestar server
@@ -234,7 +240,41 @@ class LocalWebServer(private val context: Context) {
         writeResp(out, status, "application/json; charset=utf-8", obj.toString().toByteArray(Charsets.UTF_8))
     }
 
-    private fun fetchAndCache(camNum: Int, force: Boolean): Triple<DecodedImage, ImageStats, JSONObject> {
+    private fun recordCloudSample(camNum: Int, median: Double) {
+        if (!median.isFinite() || median <= 0.0) return
+        val q = cloudHistory.computeIfAbsent(camNum) { java.util.ArrayDeque<Double>() }
+        synchronized(q) {
+            q.addLast(Math.round(median * 10.0) / 10.0)
+            while (q.size > 28) q.removeFirst()
+        }
+        val base = clearSkyBaseline.putIfAbsent(camNum, median) ?: median
+        val alert = base > 10.0 && (median - base) > max(200.0, base * 0.35)
+        cloudAlertFlags[camNum] = alert
+    }
+
+    private fun cloudWatchStatusJson(): JSONObject {
+        val out = JSONObject()
+        for (cam in listOf(0, 1)) {
+            val q = cloudHistory[cam]
+            val histArr = JSONArray()
+            var lastMed = Double.NaN
+            if (q != null) {
+                synchronized(q) {
+                    for (v in q) { histArr.put(v); lastMed = v }
+                }
+            }
+            out.put(cam.toString(), JSONObject().apply {
+                put("baseline", clearSkyBaseline[cam]?.let { Math.round(it * 10.0) / 10.0 } ?: JSONObject.NULL)
+                put("lastMedian", if (lastMed.isFinite()) lastMed else JSONObject.NULL)
+                put("alert", cloudAlertFlags[cam] ?: false)
+                put("lastFrameMs", lastFastFrameMs[cam] ?: JSONObject.NULL)
+                put("history", histArr)
+            })
+        }
+        return out
+    }
+
+    private fun fetchAndCache(camNum: Int, force: Boolean, fast: Boolean = false): Triple<DecodedImage, ImageStats, JSONObject> {
         synchronized(frameLock) {
             if (!force && cachedFrames.containsKey(camNum)) {
                 return Triple(cachedFrames[camNum]!!, cachedStats[camNum]!!, cachedMeta[camNum]!!)
@@ -244,7 +284,8 @@ class LocalWebServer(private val context: Context) {
         pullingFor(camNum).set(true)
         try {
             val img = c.fetchCameraImage(camNum, defaultSeestarGrbg = session.isSeestar())
-            val stats = FitsUtils.computeStats(img)
+            val stats = if (fast) FitsUtils.computeStats(img, bins = 32, includeFocus = false) else FitsUtils.computeStats(img)
+            recordCloudSample(camNum, stats.median.toDouble())
             val snap = session.snapshot()
             val tel = snap.optJSONObject("telescope")
             // Read the specific camera's metadata (bugfix for dual-view Camera 1 metadata!)
@@ -281,7 +322,7 @@ class LocalWebServer(private val context: Context) {
                 cachedStats[camNum] = stats
                 cachedMeta[camNum] = meta
             }
-            if (force && liveStack.isActive(camNum) && autoFocus.activeCamera() != camNum) {
+            if (force && !fast && liveStack.isActive(camNum) && autoFocus.activeCamera() != camNum) {
                 val exp = lastExposureSec[camNum] ?: cam?.optDouble("lastExposureDuration", 0.0) ?: 0.0
                 liveStack.forCam(camNum).addFrame(img, stats, if (exp.isFinite()) exp else 0.0)
             }
@@ -363,6 +404,7 @@ class LocalWebServer(private val context: Context) {
         updateLxCacheFromSnapshot(snap)
         snap.put("autofocus", autoFocus.statusJson())
         snap.put("livestack", liveStack.statusJson())
+        snap.put("cloudWatch", cloudWatchStatusJson())
         snap.put("lx200", lx200.statusJson())
         return snap
     }
@@ -516,6 +558,65 @@ class LocalWebServer(private val context: Context) {
                 val white = qs["white"]?.toDoubleOrNull() ?: stats.autoWhite
                 val png = FitsUtils.encodePng(img, black, mid, white, 1024)
                 writeResp(out, "200 OK", "image/png", png)
+            }
+            "/api/camera/fast.jpg" -> {
+                val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
+                val doExpose = qs["expose"] == "1"
+                val maxDim = (qs["maxDim"]?.toIntOrNull() ?: 800).coerceIn(320, 1280)
+                val quality = (qs["quality"]?.toIntOrNull() ?: 76).coerceIn(45, 92)
+                val t0 = System.currentTimeMillis()
+                val (img, stats, meta) = if (doExpose) {
+                    val c = session.requireClient()
+                    if (autoFocus.activeCamera() == cam) {
+                        throw IllegalStateException("Autofocus is using camera $cam.")
+                    }
+                    qs["gain"]?.toIntOrNull()?.let { g ->
+                        if (lastFastGain[cam] != g) {
+                            try { c.devicePut("camera", cam, "gain", mapOf("Gain" to g)); lastFastGain[cam] = g } catch (_: Throwable) {}
+                        }
+                    }
+                    qs["bin"]?.toIntOrNull()?.let { bin ->
+                        if (lastFastBin[cam] != bin) {
+                            try {
+                                c.devicePut("camera", cam, "binx", mapOf("BinX" to bin))
+                                c.devicePut("camera", cam, "biny", mapOf("BinY" to bin))
+                                lastFastBin[cam] = bin
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                    val exp = (qs["exp"]?.toDoubleOrNull() ?: 0.5).coerceIn(0.05, 15.0)
+                    lastExposureSec[cam] = exp
+                    // Cancel any background watcher for this cam so we own the pull tightly
+                    genFor(cam).incrementAndGet()
+                    watchingFor(cam).set(false)
+                    c.devicePut("camera", cam, "startexposure", mapOf("Duration" to exp, "Light" to true))
+                    val deadline = System.currentTimeMillis() + (exp * 1000.0).toLong() + 12000L
+                    val initialSleep = max(30L, min(180L, (exp * 350.0).toLong()))
+                    Thread.sleep(initialSleep)
+                    while (System.currentTimeMillis() < deadline) {
+                        val ready = try { c.deviceGet("camera", cam, "imageready") == true } catch (_: Throwable) { false }
+                        if (ready) break
+                        Thread.sleep(35L)
+                    }
+                    fetchAndCache(cam, force = true, fast = true)
+                } else {
+                    fetchAndCache(cam, force = false, fast = true)
+                }
+                val black = qs["black"]?.toDoubleOrNull() ?: stats.autoBlack
+                val mid = qs["mid"]?.toDoubleOrNull() ?: stats.autoMid
+                val white = qs["white"]?.toDoubleOrNull() ?: stats.autoWhite
+                val jpg = FitsUtils.encodeJpeg(img, black, mid, white, maxDim, quality)
+                val dtMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                lastFastFrameMs[cam] = dtMs
+                val alert = if (cloudAlertFlags[cam] == true) "1" else "0"
+                val extraHdr =
+                    "X-Frame-Ms: $dtMs\r\n" +
+                    "X-Frame-Seq: ${meta.optLong("frameSeq", 0L)}\r\n" +
+                    "X-Sky-Median: ${stats.median}\r\n" +
+                    "X-Cloud-Alert: $alert\r\n" +
+                    "X-Width: ${img.width}\r\n" +
+                    "X-Height: ${img.height}\r\n"
+                writeResp(out, "200 OK", "image/jpeg", jpg, extraHdr)
             }
             "/api/camera/image.fits" -> {
                 val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
@@ -885,6 +986,21 @@ class LocalWebServer(private val context: Context) {
                     c.devicePut("switch", session.activeSwitch, "setswitch", mapOf("Id" to id, "State" to b.optBoolean("state", false)))
                 }
                 sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/cloudwatch/baseline" -> {
+                val cam = b.optInt("deviceNumber", 1)
+                val reset = b.optBoolean("reset", false)
+                if (reset) {
+                    clearSkyBaseline.remove(cam)
+                    cloudAlertFlags[cam] = false
+                } else {
+                    val cur = synchronized(frameLock) { cachedStats[cam]?.median?.toDouble() }
+                    if (cur != null && cur > 0.0) {
+                        clearSkyBaseline[cam] = cur
+                        cloudAlertFlags[cam] = false
+                    }
+                }
+                sendJson(out, JSONObject().put("ok", true).put("cloudWatch", cloudWatchStatusJson()))
             }
             else -> sendJson(out, JSONObject().put("error", "Unknown POST: $path"), "404 Not Found")
         }

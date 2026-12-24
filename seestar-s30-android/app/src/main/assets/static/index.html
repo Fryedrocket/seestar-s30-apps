@@ -116,6 +116,7 @@
                   <div class="hud-row hud-top">
                     <span class="hud-chip"><strong>Tele</strong> <small id="cam-sub-0">IMX585</small></span>
                     <div class="hud-top-right-chips">
+                      <span id="cam-fps-0" class="hud-chip hud-fps mono" hidden></span>
                       <span id="cam-stack-badge-0" class="hud-chip hud-stack" hidden>0×</span>
                       <span id="cam-pill-0" class="hud-chip hud-status">Offline</span>
                     </div>
@@ -148,6 +149,9 @@
                   <button type="button" id="btn-loop-0" class="cam-toggle-btn" data-loop-cam="0" aria-pressed="false" title="Loop Telephoto">
                     <span>∞</span><small>Loop</small>
                   </button>
+                  <button type="button" id="btn-fast-0" class="cam-toggle-btn" data-fast-cam="0" aria-pressed="false" title="Fast JPEG live preview">
+                    <span>⚡</span><small>Fast</small>
+                  </button>
                   <button type="button" id="btn-stack-0" class="cam-toggle-btn" data-stack-cam="0" aria-pressed="false" title="Live Stack Telephoto">
                     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg>
                     <small id="lbl-stack-0">Stack</small>
@@ -170,6 +174,7 @@
                   <div class="hud-row hud-top">
                     <span class="hud-chip"><strong>Wide</strong> <small id="cam-sub-1">IMX586</small></span>
                     <div class="hud-top-right-chips">
+                      <span id="cam-fps-1" class="hud-chip hud-fps mono" hidden></span>
                       <span id="cam-stack-badge-1" class="hud-chip hud-stack" hidden>0×</span>
                       <span id="cam-pill-1" class="hud-chip hud-status">Offline</span>
                     </div>
@@ -202,6 +207,9 @@
                   <button type="button" id="btn-loop-1" class="cam-toggle-btn" data-loop-cam="1" aria-pressed="false" title="Loop Wide-Angle (Cloud Watch)">
                     <span>∞</span><small>Loop</small>
                   </button>
+                  <button type="button" id="btn-fast-1" class="cam-toggle-btn" data-fast-cam="1" aria-pressed="false" title="Fast JPEG Cloud Watch">
+                    <span>⚡</span><small>Fast</small>
+                  </button>
                   <button type="button" id="btn-stack-1" class="cam-toggle-btn" data-stack-cam="1" aria-pressed="false" title="Live Stack Wide-Angle">
                     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg>
                     <small id="lbl-stack-1">Stack</small>
@@ -216,6 +224,19 @@
                   </div>
                 </div>
               </section>
+            </div>
+
+            <!-- Cloud Alert & Tap-to-Frame Offset Banner -->
+            <div id="cloud-alert-banner" class="cloud-alert-banner" hidden>
+              <span>☁ <strong>Cloud Alert</strong> — Wide sky brightness jumped above baseline</span>
+              <button type="button" id="btn-clear-sky-reset" class="btn btn-surface btn-sm">Set Clear</button>
+            </div>
+            <div id="frame-marker-bar" class="frame-marker-bar" hidden>
+              <span id="frame-marker-readout" class="mono">Offset ΔAz -- · ΔAlt --</span>
+              <div class="frame-marker-actions">
+                <button type="button" id="btn-nudge-marker" class="btn btn-primary btn-sm">Nudge</button>
+                <button type="button" id="btn-clear-marker" class="btn btn-ghost btn-sm">×</button>
+              </div>
             </div>
 
             <!-- Quick Optics Chips (Filter / Focus / Dew) -->
@@ -603,7 +624,7 @@
             <div class="card" id="update-card">
               <div class="card-head">
                 <h2>App Updates</h2>
-                <span id="update-state-pill" class="badge">v3.1.1</span>
+                <span id="update-state-pill" class="badge">v3.2.0</span>
               </div>
               <p id="update-status-text" class="muted" style="margin:0 0 0.55rem;font-size:0.82rem">Checks GitHub Releases automatically and opens the APK download in your browser.</p>
               <div id="update-notes" class="hint" style="margin:0 0 0.55rem;white-space:pre-line" hidden></div>
@@ -804,21 +825,66 @@
     <div class="dialog-body">
       <div>
         <span class="metric-k">COMPOSITION &amp; RETICLE OVERLAY</span>
-        <div class="overlay-seg is-six" role="group" aria-label="Framing guide" style="margin-top:0.35rem">
+        <div class="overlay-seg is-four" role="group" aria-label="Framing guide" style="margin-top:0.35rem">
           <button type="button" data-overlay-mode="off" aria-pressed="true">Off</button>
           <button type="button" data-overlay-mode="cross" aria-pressed="false">Cross</button>
           <button type="button" data-overlay-mode="thirds" aria-pressed="false">Thirds</button>
           <button type="button" data-overlay-mode="golden" aria-pressed="false">Golden</button>
           <button type="button" data-overlay-mode="bullseye" aria-pressed="false">Target</button>
           <button type="button" data-overlay-mode="telebox" aria-pressed="false">Tele Box</button>
+          <button type="button" data-overlay-mode="mosaic" aria-pressed="false">Mosaic</button>
+          <button type="button" data-overlay-mode="all" aria-pressed="false">All</button>
         </div>
       </div>
 
+      <div class="form-grid">
+        <label class="field">
+          <span>Mosaic Grid</span>
+          <select id="frame-mosaic-grid">
+            <option value="1x1" selected>1×1 (Single)</option>
+            <option value="2x1">2×1 Horizontal</option>
+            <option value="1x2">1×2 Vertical</option>
+            <option value="2x2">2×2 Mosaic</option>
+            <option value="3x3">3×3 Mosaic</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Target Reticle</span>
+          <select id="frame-target-size">
+            <option value="0" selected>None</option>
+            <option value="178">M31 Andromeda (178′)</option>
+            <option value="120">North America (120′)</option>
+            <option value="110">M45 Pleiades (110′)</option>
+            <option value="85">M42 Orion (85′)</option>
+            <option value="80">Rosette (80′)</option>
+            <option value="27">M81 Galaxy (27′)</option>
+            <option value="20">M13 Cluster (20′)</option>
+            <option value="11">M51 Whirlpool (11′)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="form-grid">
+        <label class="slider-field">
+          <span>Rotation (PA) <output id="out-frame-pa" class="mono">0°</output></span>
+          <input type="range" id="frame-pa" min="-90" max="90" step="1" value="0">
+        </label>
+        <label class="slider-field">
+          <span>Overlap <output id="out-frame-overlap" class="mono">15%</output></span>
+          <input type="range" id="frame-overlap" min="10" max="35" step="5" value="15">
+        </label>
+      </div>
+
+      <label class="toggle-chip" style="justify-content:space-between;inline-size:100%">
+        <span>Tap Preview to Place Framing Marker (ΔAz/ΔAlt)</span>
+        <input type="checkbox" id="opt-tap-frame">
+      </label>
+
       <dl class="mini-specs">
-        <div><dt>Tele FOV</dt><dd class="mono">4.6° × 2.6°</dd></div>
+        <div><dt>Tele FOV</dt><dd class="mono">4.6°×2.6° (276′×156′)</dd></div>
         <div><dt>Tele Scale</dt><dd class="mono">4.3″ / px</dd></div>
         <div><dt>Wide FOV</dt><dd class="mono">63° × 35°</dd></div>
-        <div><dt>Pointing</dt><dd id="frame-pointing" class="mono">--</dd></div>
+        <div><dt>Clearance</dt><dd id="frame-pointing" class="mono">--</dd></div>
       </dl>
 
       <div class="row-between">

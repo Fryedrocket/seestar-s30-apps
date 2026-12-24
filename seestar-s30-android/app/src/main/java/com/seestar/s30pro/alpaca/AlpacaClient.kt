@@ -395,10 +395,12 @@ fun probeAlpacaServer(
         put("devices", JSONArray())
         put("error", JSONObject.NULL)
     }
+    val t0 = System.currentTimeMillis()
     try {
         val vers = client.rawGet("/management/apiversions")
         info.put("apiVersions", vers.optJSONArray("Value") ?: JSONArray())
         info.put("reachable", true)
+        info.put("latencyMs", (System.currentTimeMillis() - t0).coerceAtLeast(1L))
     } catch (e: Throwable) {
         info.put("error", e.message ?: "Unreachable")
         return info
@@ -421,11 +423,55 @@ fun probeAlpacaServer(
         val hay = StringBuilder()
             .append(info.optString("serverName")).append(' ')
             .append(info.optString("manufacturer")).append(' ')
+        var camCount = 0
+        var telCount = 0
+        var focCount = 0
+        var fwCount = 0
+        var swCount = 0
         for (i in 0 until devs.length()) {
-            hay.append(devs.getJSONObject(i).optString("DeviceName")).append(' ')
+            val d = devs.getJSONObject(i)
+            hay.append(d.optString("DeviceName")).append(' ')
+            when (d.optString("DeviceType").lowercase(Locale.ROOT)) {
+                "camera" -> camCount++
+                "telescope" -> telCount++
+                "focuser" -> focCount++
+                "filterwheel" -> fwCount++
+                "switch" -> swCount++
+            }
         }
         val low = hay.toString().lowercase(Locale.ROOT)
-        info.put("isSeestar", listOf("seestar", "s30", "s50", "zwo").any { low.contains(it) })
+        val isSeestar = listOf("seestar", "s30", "s50", "zwo").any { low.contains(it) }
+        info.put("isSeestar", isSeestar)
+
+        val (displayName, modelBadge) = when {
+            low.contains("s30") && low.contains("pro") -> "Seestar S30 Pro" to "S30 Pro"
+            low.contains("s30") && low.contains("plus") -> "Seestar S30 Plus" to "S30 Plus"
+            low.contains("s30") && camCount >= 2 -> "Seestar S30 Pro" to "S30 Pro"
+            low.contains("s30") -> "Seestar S30" to "S30"
+            low.contains("s50") -> "Seestar S50" to "S50"
+            low.contains("seestar") -> "ZWO Seestar" to "Seestar"
+            else -> {
+                val raw = info.optString("serverName", "Alpaca Telescope")
+                    .replace('_', ' ')
+                    .trim()
+                    .ifEmpty { "Alpaca Telescope" }
+                raw to if (raw.contains("zwo", ignoreCase = true)) "ZWO" else "Alpaca"
+            }
+        }
+        val tags = JSONArray()
+        if (camCount >= 2) tags.put("$camCount Cams") else if (camCount == 1) tags.put("Camera")
+        if (telCount > 0) tags.put("Mount")
+        if (focCount > 0) tags.put(if (focCount >= 2) "Dual Focus" else "Focus")
+        if (fwCount > 0) tags.put("Filter")
+        if (swCount > 0) tags.put("Dew")
+
+        val summaryParts = ArrayList<String>()
+        for (i in 0 until tags.length()) summaryParts.add(tags.getString(i))
+        info.put("displayName", displayName)
+        info.put("modelBadge", modelBadge)
+        info.put("deviceTags", tags)
+        info.put("deviceSummary", summaryParts.joinToString(" · "))
+        info.put("firmware", info.optString("manufacturerVersion", ""))
     } catch (_: Throwable) {
     }
     return info
