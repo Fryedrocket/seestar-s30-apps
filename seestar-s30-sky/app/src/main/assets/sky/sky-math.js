@@ -166,17 +166,48 @@
       { id: "Moon", name: "Moon", type: "Moon", mag: -12.0, color: "#e2e8f0", ra: moonEq.ra, dec: moonEq.dec, phase, elongDeg: elong, waxing, size: "31′", note: `${Math.round(phase * 100)}% lit ${waxing ? "wax" : "wan"}` },
     ];
 
+    const PLANET_DIAM_1AU = { Mercury: 6.74, Venus: 16.92, Mars: 9.36, Jupiter: 196.94, Saturn: 165.6 };
     for (const pl of PLANETS) {
       const p = heliocentricXY(pl, d);
       const xg = p.x + xs;
       const yg = p.y + ys;
       const zg = p.z;
+      const distAU = Math.max(0.05, Math.sqrt(xg * xg + yg * yg + zg * zg));
       const lon = normDeg(Math.atan2(yg, xg) * RAD);
       const lat = Math.atan2(zg, Math.sqrt(xg * xg + yg * yg)) * RAD;
       const eq = eclToEq(lon, lat, d);
-      results.push({ id: pl.name, name: pl.name, type: "Planet", mag: pl.mag, color: pl.color, ra: eq.ra, dec: eq.dec, size: pl.name === "Saturn" ? "Rings" : "Disk" });
+      const diamSec = (PLANET_DIAM_1AU[pl.name] || 10) / distAU;
+      const sizeStr = pl.name === "Saturn"
+        ? `${Math.round(diamSec)}″ (rings ${Math.round(diamSec * 2.26)}″)`
+        : `${diamSec.toFixed(diamSec >= 10 ? 0 : 1)}″`;
+      results.push({ id: pl.name, name: pl.name, type: "Planet", mag: pl.mag, color: pl.color, ra: eq.ra, dec: eq.dec, size: sizeStr, distAU });
     }
     return results;
+  }
+
+  /** Parse angular size string like "178′×63′", "28′", "32′", "42″", or "18″ (rings 41″)" into arcminutes */
+  function parseSizeArcmin(sizeStr) {
+    if (!sizeStr || typeof sizeStr !== "string") return { maj: 0, min: 0 };
+    const clean = sizeStr.replace(/\([^)]*\)/g, "").trim();
+    const mPair = clean.match(/([\d.]+)\s*([°′'″"])\s*[×x]\s*([\d.]+)\s*([°′'″"])?/);
+    const toMin = (v, u) => {
+      const n = parseFloat(v);
+      if (!Number.isFinite(n) || n <= 0) return 0;
+      if (u === "°") return n * 60;
+      if (u === "″" || u === '"') return n / 60;
+      return n;
+    };
+    if (mPair) {
+      const maj = toMin(mPair[1], mPair[2]);
+      const min = toMin(mPair[3], mPair[4] || mPair[2]);
+      return { maj: Math.max(maj, min), min: Math.min(maj, min) };
+    }
+    const mSingle = clean.match(/([\d.]+)\s*([°′'″"])/);
+    if (mSingle) {
+      const d = toMin(mSingle[1], mSingle[2]);
+      return { maj: d, min: d };
+    }
+    return { maj: 0, min: 0 };
   }
 
   /** Stereographic projection centered at (cAlt, cAz) -> canvas (x, y) */
@@ -229,7 +260,7 @@
 
   const api = {
     DEG, RAD, normDeg, normHours, dateToJD, gmstHours, lstHours,
-    eqToAltAz, altAzToEq, eclToEq, computeSolarSystem, projectAltAz,
+    eqToAltAz, altAzToEq, eclToEq, computeSolarSystem, parseSizeArcmin, projectAltAz,
     angSepDeg, bvToColor, fmtRA, fmtDec
   };
 

@@ -4,7 +4,7 @@
 
   const {
     DEG, normDeg, normHours, dateToJD, lstHours, eqToAltAz, altAzToEq, eclToEq,
-    computeSolarSystem, projectAltAz, angSepDeg, bvToColor, fmtRA, fmtDec
+    computeSolarSystem, parseSizeArcmin, projectAltAz, angSepDeg, bvToColor, fmtRA, fmtDec
   } = window.SkyMath;
   const { STARS, CONSTELLATIONS, DSOS, MILKY_WAY } = window.SkyCatalog;
 
@@ -14,9 +14,13 @@
     starById[id] = obj;
     return obj;
   });
-  const dsoObjects = DSOS.map(([id, name, type, ra, dec, mag, size]) => ({
-    id, name, type, ra, dec, mag, size, displayName: name.startsWith(id) ? name : `${id} · ${name}`
-  }));
+  const dsoObjects = DSOS.map(([id, name, type, ra, dec, mag, size]) => {
+    const dim = parseSizeArcmin ? parseSizeArcmin(size) : { maj: 0, min: 0 };
+    return {
+      id, name, type, ra, dec, mag, size, maj: dim.maj, min: dim.min,
+      displayName: name.startsWith(id) ? name : `${id} · ${name}`
+    };
+  });
   const constellationObjects = CONSTELLATIONS.map((c) => ({
     id: c.name, name: c.name, type: "Constellation", ra: c.ra, dec: c.dec, mag: 0, size: "Constellation", displayName: `${c.name} (Constellation)`
   }));
@@ -66,10 +70,14 @@
       lock: false,
     },
     mosaic: {
+      enabled: false,
       rows: 1,
       cols: 1,
       overlapPct: 20,
       rotDeg: 0,
+      guide: "thirds",
+      offRaDeg: 0,
+      offDecDeg: 0,
       panels: [],
     },
     planets: [],
@@ -542,31 +550,47 @@
 
         ctx.save();
         ctx.globalAlpha = p.alt < 0 ? 0.34 : 0.94;
+        const majPx = d.maj > 0 ? ((d.maj / 60) * DEG * scale) * 0.5 : 0;
+        const minPx = d.min > 0 ? ((d.min / 60) * DEG * scale) * 0.5 : majPx;
         if (d.type === "Galaxy") {
+          const rx = Math.max(7.2, Math.min(260, majPx));
+          const ry = Math.max(4.0, Math.min(200, minPx));
           ctx.fillStyle = night ? "rgba(255,80,80,0.16)" : "rgba(245,158,11,0.18)";
           ctx.strokeStyle = night ? "#ff5c5c" : "#f59e0b";
-          ctx.lineWidth = 1.35;
+          ctx.lineWidth = rx > 18 ? 1.6 : 1.35;
           ctx.beginPath();
-          ctx.ellipse(p.x, p.y, 7.2, 4.0, -0.45, 0, Math.PI * 2);
+          ctx.ellipse(p.x, p.y, rx, ry, -0.45, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
         } else if (d.type === "Nebula") {
-          const glow = ctx.createRadialGradient(p.x, p.y, 1, p.x, p.y, 12);
-          glow.addColorStop(0, night ? "rgba(255,70,70,0.24)" : "rgba(52,211,153,0.24)");
+          const radX = Math.max(5.2, Math.min(260, majPx));
+          const radY = Math.max(5.2, Math.min(220, minPx));
+          const glowR = Math.max(12, radX * 1.18);
+          const glow = ctx.createRadialGradient(p.x, p.y, 1, p.x, p.y, glowR);
+          glow.addColorStop(0, night ? "rgba(255,70,70,0.22)" : "rgba(52,211,153,0.22)");
           glow.addColorStop(1, "rgba(0,0,0,0)");
           ctx.fillStyle = glow;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, 12, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, glowR, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = night ? "#ff4c4c" : "#34d399";
-          ctx.lineWidth = 1.35;
-          ctx.strokeRect(p.x - 5.2, p.y - 5.2, 10.4, 10.4);
+          ctx.lineWidth = radX > 18 ? 1.6 : 1.35;
+          if (radX > 9) {
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.ellipse(p.x, p.y, radX, radY, 0, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          } else {
+            ctx.strokeRect(p.x - 5.2, p.y - 5.2, 10.4, 10.4);
+          }
         } else {
+          const rc = Math.max(5.2, Math.min(220, majPx));
           ctx.strokeStyle = night ? "#ff8547" : "#60a5fa";
           ctx.lineWidth = 1.25;
           ctx.setLineDash([2, 2]);
           ctx.beginPath();
-          ctx.arc(p.x, p.y, 5.2, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, rc, 0, Math.PI * 2);
           ctx.stroke();
           ctx.setLineDash([]);
         }
@@ -681,12 +705,13 @@
       ctx.restore();
     }
 
-    // Mosaic Framing Planner Overlay (S30 Pro Telephoto 4.6° × 2.6°)
-    if (state.mosaic.panels.length > 1) {
+    // Framing Assistant / Mosaic Overlay (S30 Pro Telephoto 4.6° × 2.6° — single or multi-panel)
+    if (state.mosaic.enabled && state.mosaic.panels.length >= 1) {
       ctx.save();
-      const fwPx = Math.max(12, 4.6 * DEG * scale);
+      const fwPx = Math.max(14, 4.6 * DEG * scale);
       const fhPx = fwPx * (2.6 / 4.6);
       const rotRad = (state.mosaic.rotDeg * DEG);
+      const guide = state.mosaic.guide || "thirds";
       for (const panel of state.mosaic.panels) {
         const pp = projEq(panel.ra, panel.dec);
         if (!pp) continue;
@@ -694,15 +719,42 @@
         ctx.translate(pp.x, pp.y);
         ctx.rotate(-rotRad);
         ctx.fillStyle = night ? "rgba(255,80,80,0.08)" : "rgba(56,189,248,0.09)";
-        ctx.strokeStyle = night ? "rgba(255,110,110,0.85)" : "rgba(56,189,248,0.88)";
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = night ? "rgba(255,110,110,0.9)" : "rgba(56,189,248,0.92)";
+        ctx.lineWidth = state.mosaic.panels.length === 1 ? 2.0 : 1.5;
         ctx.fillRect(-fwPx / 2, -fhPx / 2, fwPx, fhPx);
         ctx.strokeRect(-fwPx / 2, -fhPx / 2, fwPx, fhPx);
+
+        // Internal composition guides when frame is readable
+        if (fwPx >= 36 && guide !== "none") {
+          ctx.strokeStyle = night ? "rgba(255,140,120,0.48)" : (guide === "golden" ? "rgba(250,204,21,0.52)" : "rgba(186,230,253,0.45)");
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          if (guide === "thirds") {
+            ctx.moveTo(-fwPx / 6, -fhPx / 2); ctx.lineTo(-fwPx / 6, fhPx / 2);
+            ctx.moveTo(fwPx / 6, -fhPx / 2); ctx.lineTo(fwPx / 6, fhPx / 2);
+            ctx.moveTo(-fwPx / 2, -fhPx / 6); ctx.lineTo(fwPx / 2, -fhPx / 6);
+            ctx.moveTo(-fwPx / 2, fhPx / 6); ctx.lineTo(fwPx / 2, fhPx / 6);
+          } else if (guide === "golden") {
+            const gx = fwPx * 0.118, gy = fhPx * 0.118;
+            ctx.moveTo(-gx, -fhPx / 2); ctx.lineTo(-gx, fhPx / 2);
+            ctx.moveTo(gx, -fhPx / 2); ctx.lineTo(gx, fhPx / 2);
+            ctx.moveTo(-fwPx / 2, -gy); ctx.lineTo(fwPx / 2, -gy);
+            ctx.moveTo(-fwPx / 2, gy); ctx.lineTo(fwPx / 2, gy);
+          } else if (guide === "cross") {
+            ctx.moveTo(-fwPx / 2, 0); ctx.lineTo(fwPx / 2, 0);
+            ctx.moveTo(0, -fhPx / 2); ctx.lineTo(0, fhPx / 2);
+          }
+          ctx.stroke();
+        }
         ctx.fillStyle = night ? "#ff9090" : "#e0f2fe";
         ctx.font = "700 10px ui-monospace, monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(panel.label, 0, 0);
+        if (state.mosaic.panels.length > 1) {
+          ctx.fillText(panel.label, 0, 0);
+        } else if (fwPx >= 48) {
+          ctx.fillText(`FRAME 4.6°×2.6°${state.mosaic.rotDeg ? ` (${state.mosaic.rotDeg}°)` : ""}`, 0, -fhPx / 2 - 9);
+        }
         ctx.restore();
       }
       ctx.restore();
@@ -897,6 +949,16 @@
     badge.textContent = hz.alt > 0 ? `Above horizon (${hz.alt.toFixed(0)}°)` : `Below horizon (${hz.alt.toFixed(0)}°)`;
     badge.className = `badge ${hz.alt > 0 ? "is-up" : "is-down"}`;
 
+    const sizeEl = $("obj-size-badge");
+    if (sizeEl) {
+      if (obj.size && obj.size !== "Constellation") {
+        sizeEl.textContent = `Size ${obj.size}`;
+        sizeEl.hidden = false;
+      } else {
+        sizeEl.hidden = true;
+      }
+    }
+
     const moon = state.planets.find((p) => p.id === "Moon");
     const moonEl = $("obj-moon-sep");
     if (moon && obj.id !== "Moon" && typeof angSepDeg === "function") {
@@ -911,13 +973,28 @@
     updateStopButton();
     drawAltCurve(obj);
     $("object-card").hidden = false;
-    if (state.mosaic.rows * state.mosaic.cols > 1) recomputeMosaicPanels();
+    if (state.mosaic.enabled) recomputeMosaicPanels();
     render();
   }
 
   $("btn-obj-close").addEventListener("click", () => selectObject(null));
   $("btn-obj-center").addEventListener("click", () => {
     if (state.selected) selectObject(state.selected, true);
+  });
+  $("btn-obj-frame")?.addEventListener("click", () => {
+    if (!state.selected) return;
+    state.mosaic.offRaDeg = 0;
+    state.mosaic.offDecDeg = 0;
+    if (!state.mosaic.enabled) {
+      state.mosaic.enabled = true;
+      state.mosaic.cols = 1;
+      state.mosaic.rows = 1;
+      for (const c of document.querySelectorAll(".chip[data-mos]")) c.setAttribute("aria-pressed", String(c.dataset.mos === "1x1"));
+    }
+    selectObject(state.selected, true);
+    state.fovDeg = Math.min(state.fovDeg, state.selected.maj > 100 ? 14 : 9);
+    recomputeMosaicPanels();
+    $("mosaic-dialog").showModal();
   });
 
   $("btn-obj-goto").addEventListener("click", async () => {
@@ -1086,26 +1163,79 @@
   $("btn-ar").addEventListener("click", () => setArMode(!state.arMode));
   $("btn-ar-exit").addEventListener("click", () => setArMode(false));
 
-  // ---- Mosaic Framing Planner (S30 Pro 4.6° × 2.6°) ----
+  // ---- Framing Assistant & Mosaic Planner (S30 Pro 4.6° × 2.6°) ----
   function mosaicAnchorEq() {
+    let baseRa = 0, baseDec = 0, name = "View Center";
     if (state.selected && Number.isFinite(state.selected.ra) && Number.isFinite(state.selected.dec)) {
-      return { ra: state.selected.ra, dec: state.selected.dec, name: state.selected.displayName || state.selected.name };
+      baseRa = state.selected.ra;
+      baseDec = state.selected.dec;
+      name = state.selected.displayName || state.selected.name;
+    } else {
+      const lst = lstHours(effectiveDate(), state.lon);
+      const eq = altAzToEq(state.centerAlt, state.centerAz, lst, state.lat);
+      baseRa = eq.ra;
+      baseDec = eq.dec;
     }
-    const lst = lstHours(effectiveDate(), state.lon);
-    const eq = altAzToEq(state.centerAlt, state.centerAz, lst, state.lat);
-    return { ra: eq.ra, dec: eq.dec, name: "View Center" };
+    const cosDec = Math.max(0.15, Math.cos(baseDec * DEG));
+    const ra = normHours(baseRa + (state.mosaic.offRaDeg / cosDec) / 15);
+    const dec = Math.max(-89.5, Math.min(89.5, baseDec + state.mosaic.offDecDeg));
+    return { ra, dec, name };
+  }
+
+  function updateFrameFitBar() {
+    const bar = $("frame-fit-bar");
+    const txt = $("frame-fit-text");
+    const offLbl = $("frame-off-lbl");
+    if (offLbl) {
+      offLbl.textContent = `Offset: ${(state.mosaic.offRaDeg * 60).toFixed(0)}′, ${(state.mosaic.offDecDeg * 60).toFixed(0)}′`;
+    }
+    if (!bar || !txt) return;
+    const obj = state.selected;
+    if (!obj || (!obj.maj && !obj.size)) {
+      bar.className = "frame-fit-box";
+      txt.textContent = "Select a target to evaluate S30 Pro FOV fit (276′×156′) & compose your frame.";
+      return;
+    }
+    const maj = obj.maj || (parseSizeArcmin ? parseSizeArcmin(obj.size).maj : 0);
+    const min = obj.min || (parseSizeArcmin ? parseSizeArcmin(obj.size).min : maj);
+    if (!maj || maj <= 0) {
+      bar.className = "frame-fit-box";
+      txt.textContent = `${obj.displayName || obj.name} (${obj.size || "Point"}) — center in Tele 4.6°×2.6° FOV.`;
+      return;
+    }
+    const rad = (state.mosaic.rotDeg || 0) * DEG;
+    const effW = Math.abs(maj * Math.cos(rad)) + Math.abs(min * Math.sin(rad));
+    const effH = Math.abs(maj * Math.sin(rad)) + Math.abs(min * Math.cos(rad));
+    const fillW = Math.round((effW / 276) * 100);
+    const fillH = Math.round((effH / 156) * 100);
+    const peak = Math.max(fillW, fillH);
+    if (effW > 290 || effH > 165) {
+      const cols = Math.max(1, Math.ceil(effW / (276 * 0.8)));
+      const rows = Math.max(1, Math.ceil(effH / (156 * 0.8)));
+      bar.className = "frame-fit-box is-tight";
+      txt.textContent = `${obj.id} (${obj.size}) fills ${peak}% of Tele FOV — rotate PA or try ${cols}×${rows} mosaic.`;
+    } else if (peak < 8) {
+      bar.className = "frame-fit-box";
+      txt.textContent = `${obj.id} (${obj.size}) is small (${peak}% of Tele FOV) — center accurately & crop in post.`;
+    } else if (peak > 80) {
+      bar.className = "frame-fit-box is-tight";
+      txt.textContent = `${obj.id} (${obj.size}) is a tight fit (${peak}% of Tele FOV). Fine-tune PA & offset!`;
+    } else {
+      bar.className = "frame-fit-box is-good";
+      txt.textContent = `${obj.id} (${obj.size}) fits great! ${fillW}% width × ${fillH}% height of Tele FOV.`;
+    }
   }
 
   function recomputeMosaicPanels() {
     const m = state.mosaic;
-    const total = m.rows * m.cols;
     const btnMos = $("btn-mosaic");
-    btnMos.setAttribute("aria-pressed", String(total > 1));
+    btnMos.setAttribute("aria-pressed", String(m.enabled));
     const list = $("mosaic-panels");
     const summary = $("mosaic-summary");
-    if (total <= 1) {
+    updateFrameFitBar();
+    if (!m.enabled) {
       m.panels = [];
-      summary.textContent = "Select a grid size to generate panel coordinates.";
+      summary.textContent = "Turn on Single or Mosaic to frame on the star map.";
       list.innerHTML = "";
       render();
       return;
@@ -1128,13 +1258,15 @@
         const ry = dx * sinRot + dy * cosRot;
         const pDec = Math.max(-89.5, Math.min(89.5, anchor.dec + ry));
         const pRa = normHours(anchor.ra + (rx / cosDec) / 15);
-        panels.push({ label: `P${idx++}`, ra: pRa, dec: pDec });
+        panels.push({ label: m.rows * m.cols === 1 ? "Single Frame" : `P${idx++}`, ra: pRa, dec: pDec });
       }
     }
     m.panels = panels;
     const totW = (4.6 + (m.cols - 1) * stepX).toFixed(1);
     const totH = (2.6 + (m.rows - 1) * stepY).toFixed(1);
-    summary.textContent = `${panels.length} panels centered on ${anchor.name} · Total ~${totW}° × ${totH}°`;
+    summary.textContent = panels.length === 1
+      ? `Single frame on ${anchor.name} · 4.6° × 2.6° (PA ${m.rotDeg}°)`
+      : `${panels.length} panels on ${anchor.name} · Total ~${totW}° × ${totH}°`;
 
     list.innerHTML = "";
     for (const p of panels) {
@@ -1145,7 +1277,7 @@
         if (!state.connected) { $("mosaic-dialog").close(); $("connect-dialog").showModal(); return; }
         const res = await callNative("gotoTarget", p.ra, p.dec);
         if (res.error) showToast(res.error, true);
-        else showToast(`Slewing to Mosaic ${p.label}…`);
+        else showToast(`Slewing to ${p.label}…`);
       });
       row.querySelector("[data-pshoot]").addEventListener("click", () => {
         window.SkyNative?.openCameraApp(p.ra, p.dec, `${anchor.name} ${p.label}`, true, isNight());
@@ -1161,13 +1293,62 @@
   });
   for (const ch of document.querySelectorAll(".chip[data-mos]")) {
     ch.addEventListener("click", () => {
-      const [cStr, rStr] = ch.dataset.mos.split("x");
-      state.mosaic.cols = Number(cStr) || 1;
-      state.mosaic.rows = Number(rStr) || 1;
+      const v = ch.dataset.mos;
+      if (v === "off") {
+        state.mosaic.enabled = false;
+      } else {
+        const [cStr, rStr] = v.split("x");
+        state.mosaic.enabled = true;
+        state.mosaic.cols = Number(cStr) || 1;
+        state.mosaic.rows = Number(rStr) || 1;
+      }
       for (const c of document.querySelectorAll(".chip[data-mos]")) c.setAttribute("aria-pressed", String(c === ch));
       recomputeMosaicPanels();
     });
   }
+  for (const ch of document.querySelectorAll(".chip[data-fguide]")) {
+    ch.addEventListener("click", () => {
+      state.mosaic.guide = ch.dataset.fguide || "thirds";
+      for (const c of document.querySelectorAll(".chip[data-fguide]")) c.setAttribute("aria-pressed", String(c === ch));
+      render();
+    });
+  }
+  for (const nb of document.querySelectorAll("[data-fnudge]")) {
+    nb.addEventListener("click", () => {
+      const [dx, dy] = nb.dataset.fnudge.split(",").map(Number);
+      state.mosaic.offRaDeg = Math.max(-5, Math.min(5, state.mosaic.offRaDeg + dx));
+      state.mosaic.offDecDeg = Math.max(-5, Math.min(5, state.mosaic.offDecDeg + dy));
+      recomputeMosaicPanels();
+    });
+  }
+  $("btn-frame-reset-off")?.addEventListener("click", () => {
+    state.mosaic.offRaDeg = 0; state.mosaic.offDecDeg = 0;
+    recomputeMosaicPanels();
+  });
+  $("btn-frame-zoom")?.addEventListener("click", () => {
+    const anchor = mosaicAnchorEq();
+    const lst = lstHours(effectiveDate(), state.lon);
+    const hz = eqToAltAz(anchor.ra, anchor.dec, lst, state.lat);
+    state.centerAlt = Math.max(-5, Math.min(89, hz.alt));
+    state.centerAz = hz.az;
+    state.hasCustomView = true;
+    state.fovDeg = state.mosaic.enabled && (state.mosaic.cols > 1 || state.mosaic.rows > 1)
+      ? Math.min(28, 7 * Math.max(state.mosaic.cols, state.mosaic.rows))
+      : 9;
+    $("mosaic-dialog").close();
+    render();
+  });
+  $("btn-frame-goto")?.addEventListener("click", async () => {
+    if (!state.connected) { $("mosaic-dialog").close(); $("connect-dialog").showModal(); return; }
+    const anchor = mosaicAnchorEq();
+    const res = await callNative("gotoTarget", anchor.ra, anchor.dec);
+    if (res.error) showToast(res.error, true);
+    else showToast(`Slewing to framed ${anchor.name}…`);
+  });
+  $("btn-frame-shoot")?.addEventListener("click", () => {
+    const anchor = mosaicAnchorEq();
+    window.SkyNative?.openCameraApp(anchor.ra, anchor.dec, anchor.name, true, isNight());
+  });
   $("mos-overlap").addEventListener("input", (e) => {
     state.mosaic.overlapPct = Number(e.target.value);
     $("out-mos-overlap").textContent = `${state.mosaic.overlapPct}%`;
@@ -1203,7 +1384,7 @@
     });
   }
 
-  // Search Sheet (with Moon Separation & Constellations)
+  // Search Sheet (with Angular Sizes, Moon Separation & Constellations)
   function renderSearch() {
     const q = $("search-input").value.trim().toLowerCase();
     const cat = state.searchCat;
@@ -1217,7 +1398,7 @@
     if (cat === "up") items = items.filter((it) => it.hz.alt > 15 && it.obj.type !== "Constellation");
     else if (cat !== "all") items = items.filter((it) => it.obj.type === cat || (cat === "Planet" && (it.obj.type === "Moon" || it.obj.type === "Sun")));
     if (q) {
-      items = items.filter(({ obj }) => `${obj.id} ${obj.name} ${obj.type}`.toLowerCase().includes(q));
+      items = items.filter(({ obj }) => `${obj.id} ${obj.name} ${obj.type} ${obj.size || ""}`.toLowerCase().includes(q));
     }
     items.sort((a, b) => cat === "up" ? b.hz.alt - a.hz.alt : (a.obj.mag ?? 99) - (b.obj.mag ?? 99));
 
@@ -1235,7 +1416,10 @@
       const metaParts = [obj.type];
       if (typeof obj.mag === "number" && obj.type !== "Constellation") metaParts.push(`mag ${obj.mag.toFixed(1)}`);
       if (moonSep !== null && cat === "up") metaParts.push(`☾ ${Math.round(moonSep)}°`);
-      btn.innerHTML = `<div><strong>${escapeHtml(label)}</strong><small>${escapeHtml(metaParts.join(" · "))}</small></div><span class="mono" style="color:${hz.alt > 0 ? "var(--ok)" : "var(--muted)"}">${hz.alt.toFixed(0)}°</span>`;
+      const sizeBadge = obj.size && obj.size !== "Constellation"
+        ? `<span class="search-size-pill">${escapeHtml(obj.size)}</span>`
+        : "";
+      btn.innerHTML = `<div><strong>${escapeHtml(label)}</strong><small>${escapeHtml(metaParts.join(" · "))}</small></div><div class="search-right-col"><span class="mono" style="color:${hz.alt > 0 ? "var(--ok)" : "var(--muted)"}">${hz.alt.toFixed(0)}°</span>${sizeBadge}</div>`;
       btn.addEventListener("click", () => {
         $("search-dialog").close();
         state.fovDeg = obj.type === "Nebula" || obj.type === "Galaxy" ? 32 : obj.type === "Constellation" ? 68 : 48;

@@ -554,7 +554,9 @@ class AlpacaClient(
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
         conn.setRequestProperty("Accept", "application/json")
+        conn.setRequestProperty("Connection", "keep-alive")
         val t0 = System.nanoTime()
+        var okClose = false
         try {
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
@@ -564,6 +566,7 @@ class AlpacaClient(
                 if (!quiet) recordLog("GET", path, status, dtMs, tx, null, -1, body.take(180), "")
                 throw AlpacaException("HTTP $status on GET $path", statusCode = status)
             }
+            okClose = true
             val data = JSONObject(body)
             val errNum = data.optInt("ErrorNumber", 0)
             val errMsg = data.optString("ErrorMessage", "")
@@ -578,7 +581,7 @@ class AlpacaClient(
             if (!quiet) recordLog("GET", path, 0, dtMs, tx, null, -1, e.message ?: "Error", "")
             throw AlpacaException("Connection error on GET $path: ${e.message}")
         } finally {
-            conn.disconnect()
+            if (!okClose) conn.disconnect()
         }
     }
 
@@ -597,8 +600,10 @@ class AlpacaClient(
         conn.readTimeout = timeoutMs
         conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
         conn.setRequestProperty("Accept", "application/json")
+        conn.setRequestProperty("Connection", "keep-alive")
         conn.setFixedLengthStreamingMode(payload.size)
         val t0 = System.nanoTime()
+        var okClose = false
         try {
             BufferedOutputStream(conn.outputStream).use { it.write(payload) }
             val status = conn.responseCode
@@ -609,6 +614,7 @@ class AlpacaClient(
                 recordLog("PUT", path, status, dtMs, tx, null, -1, body.take(180), "")
                 throw AlpacaException("HTTP $status on PUT $path", statusCode = status)
             }
+            okClose = true
             val data = JSONObject(body)
             val errNum = data.optInt("ErrorNumber", 0)
             val errMsg = data.optString("ErrorMessage", "")
@@ -624,7 +630,7 @@ class AlpacaClient(
             recordLog("PUT", path, 0, dtMs, tx, null, -1, e.message ?: "Error", "")
             throw AlpacaException("Connection error on PUT $path: ${e.message}")
         } finally {
-            conn.disconnect()
+            if (!okClose) conn.disconnect()
         }
     }
 
@@ -644,6 +650,14 @@ class AlpacaClient(
 
     private val bayerCache = ConcurrentHashMap<Int, String>()
     private val bayerChecked = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
+    private val fastReadoutCache = ConcurrentHashMap<Int, Boolean>()
+
+    fun queryCanFastReadout(deviceNum: Int): Boolean {
+        fastReadoutCache[deviceNum]?.let { return it }
+        val ok = safeGet("camera", deviceNum, "canfastreadout", false) == true
+        fastReadoutCache[deviceNum] = ok
+        return ok
+    }
 
     fun queryBayerPattern(deviceNum: Int, defaultSeestarGrbg: Boolean = false): String? {
         if (bayerChecked.contains(deviceNum)) return bayerCache[deviceNum]
@@ -662,7 +676,33 @@ class AlpacaClient(
         return detected
     }
 
-    private fun fetchCameraImageOnce(deviceNum: Int, acceptHeader: String, bayerHint: String?): DecodedImage {
+    private fun readStreamPreSized(stream: java.io.InputStream, contentLength: Int): ByteArray {
+        if (contentLength > 0 && contentLength <= 64 * 1024 * 1024) {
+            val out = ByteArray(contentLength)
+            var off = 0
+            while (off < contentLength) {
+                val n = stream.read(out, off, contentLength - off)
+                if (n < 0) break
+                off += n
+            }
+            return if (off == contentLength) out else out.copyOf(off)
+        }
+        val baos = java.io.ByteArrayOutputStream(maxOf(65536, contentLength))
+        val buf = ByteArray(65536)
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            baos.write(buf, 0, n)
+        }
+        return baos.toByteArray()
+    }
+
+    private fun fetchCameraImageOnce(
+        deviceNum: Int,
+        acceptHeader: String,
+        bayerHint: String?,
+        fastMaxDim: Int = 0
+    ): Triple<DecodedImage, Int, Pair<Int, Int>> {
         val tx = txSeq.incrementAndGet()
         val path = "/api/v1/camera/$deviceNum/imagearray"
         val url = URL("$baseUrl$path?ClientID=$clientId&ClientTransactionID=$tx")
@@ -671,24 +711,36 @@ class AlpacaClient(
         conn.connectTimeout = 15000
         conn.readTimeout = 45000
         conn.setRequestProperty("Accept", acceptHeader)
+        conn.setRequestProperty("Connection", "keep-alive")
         val t0 = System.nanoTime()
+        var okClose = false
         try {
             val status = conn.responseCode
             val ctype = (conn.contentType ?: "").lowercase(Locale.ROOT)
+            val contentLen = conn.contentLength
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-            val raw = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val raw = stream?.use { readStreamPreSized(it, contentLen) } ?: ByteArray(0)
             val dtMs = (System.nanoTime() - t0) / 1_000_000.0
             if (status !in 200..299) {
                 val errBody = String(raw, Charsets.UTF_8).take(180)
                 recordLog("GET", path, status, dtMs, tx, null, -1, errBody, "")
                 throw AlpacaException("HTTP $status on GET $path: $errBody", statusCode = status)
             }
+            okClose = true
             val wantsBinary = acceptHeader.contains("imagebytes") &&
                 (ctype.contains("imagebytes") || (raw.size >= 44 && raw[0] != '{'.code.toByte()))
             if (wantsBinary) {
-                val img = FitsUtils.decodeImageBytes(raw, bayerHint)
-                recordLog("GET", path, status, dtMs, tx, null, 0, "", "imagebytes ${img.width}x${img.height}x${img.channels}${if (img.bayerPattern != null) " ${img.bayerPattern}" else ""}")
-                return img
+                val rawW = if (raw.size >= 44) java.nio.ByteBuffer.wrap(raw, 32, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN).int else 0
+                val rawH = if (raw.size >= 44) java.nio.ByteBuffer.wrap(raw, 36, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int else 0
+                val img = if (fastMaxDim > 0) {
+                    FitsUtils.decodeImageBytesFast(raw, fastMaxDim, bayerHint)
+                } else {
+                    FitsUtils.decodeImageBytes(raw, bayerHint)
+                }
+                if (fastMaxDim <= 0) {
+                    recordLog("GET", path, status, dtMs, tx, null, 0, "", "imagebytes ${img.width}x${img.height}x${img.channels}${if (img.bayerPattern != null) " ${img.bayerPattern}" else ""}")
+                }
+                return Triple(img, raw.size, (rawW.coerceAtLeast(img.width) to rawH.coerceAtLeast(img.height)))
             }
             val data = JSONObject(String(raw, Charsets.UTF_8))
             val errNum = data.optInt("ErrorNumber", 0)
@@ -698,27 +750,59 @@ class AlpacaClient(
                 throw AlpacaException("Alpaca Error $errNum: $errMsg", errNum, status)
             }
             val img = FitsUtils.decodeImageArrayJson(data, bayerHint)
-            recordLog("GET", path, status, dtMs, tx, null, 0, "", "imagearray ${img.width}x${img.height}x${img.channels}${if (img.bayerPattern != null) " ${img.bayerPattern}" else ""}")
-            return img
+            if (fastMaxDim <= 0) {
+                recordLog("GET", path, status, dtMs, tx, null, 0, "", "imagearray ${img.width}x${img.height}x${img.channels}${if (img.bayerPattern != null) " ${img.bayerPattern}" else ""}")
+            }
+            return Triple(img, raw.size, (img.width to img.height))
         } finally {
-            conn.disconnect()
+            if (!okClose) conn.disconnect()
         }
     }
 
     fun fetchCameraImage(deviceNum: Int, defaultSeestarGrbg: Boolean = false): DecodedImage {
         val bayerHint = queryBayerPattern(deviceNum, defaultSeestarGrbg)
         return try {
-            fetchCameraImageOnce(deviceNum, "application/imagebytes, application/json", bayerHint)
+            fetchCameraImageOnce(deviceNum, "application/imagebytes, application/json", bayerHint, 0).first
         } catch (e: AlpacaException) {
             if (e.statusCode == 406 || e.statusCode == 415) {
-                fetchCameraImageOnce(deviceNum, "application/json", bayerHint)
+                fetchCameraImageOnce(deviceNum, "application/json", bayerHint, 0).first
             } else {
                 throw e
             }
         } catch (_: Throwable) {
             // ImageBytes decode/header quirk — retry once using standard JSON imagearray
-            fetchCameraImageOnce(deviceNum, "application/json", bayerHint)
+            fetchCameraImageOnce(deviceNum, "application/json", bayerHint, 0).first
         }
+    }
+
+    data class FastFrameResult(
+        val image: DecodedImage,
+        val rawBytes: Int,
+        val rawWidth: Int,
+        val rawHeight: Int,
+        val downloadAndDecodeMs: Long
+    )
+
+    fun fetchCameraImageFast(
+        deviceNum: Int,
+        maxDim: Int = 720,
+        defaultSeestarGrbg: Boolean = false
+    ): FastFrameResult {
+        val bayerHint = queryBayerPattern(deviceNum, defaultSeestarGrbg)
+        val t0 = System.currentTimeMillis()
+        val (img, rawLen, rawDims) = try {
+            fetchCameraImageOnce(deviceNum, "application/imagebytes, application/json", bayerHint, maxDim)
+        } catch (e: AlpacaException) {
+            if (e.statusCode == 406 || e.statusCode == 415) {
+                fetchCameraImageOnce(deviceNum, "application/json", bayerHint, maxDim)
+            } else {
+                throw e
+            }
+        } catch (_: Throwable) {
+            fetchCameraImageOnce(deviceNum, "application/json", bayerHint, maxDim)
+        }
+        val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        return FastFrameResult(img, rawLen, rawDims.first, rawDims.second, dt)
     }
 }
 
@@ -788,6 +872,23 @@ class SeestarSession {
         serverInfo = JSONObject()
         connectedAt = null
         resetDevices()
+        clearStaticCaches()
+    }
+
+    private val staticTelName = ConcurrentHashMap<Int, String>()
+    private val staticSiteElevSupported = ConcurrentHashMap<Int, Boolean>()
+    private val staticCamInfo = ConcurrentHashMap<Int, JSONObject>()
+    private val staticFocInfo = ConcurrentHashMap<Int, JSONObject>()
+    private val staticFwInfo = ConcurrentHashMap<Int, JSONObject>()
+    private val staticSwMeta = ConcurrentHashMap<Int, JSONArray>()
+
+    private fun clearStaticCaches() {
+        staticTelName.clear()
+        staticSiteElevSupported.clear()
+        staticCamInfo.clear()
+        staticFocInfo.clear()
+        staticFwInfo.clear()
+        staticSwMeta.clear()
     }
 
     fun requireClient(): AlpacaClient = client ?: throw AlpacaException("Not connected to an ASCOM Alpaca server.")
@@ -862,7 +963,7 @@ class SeestarSession {
         val snap = JSONObject().apply {
             put("attached", true)
             put("timestamp", Instant.now().toString())
-            put("siteElevationSupported", true)
+            put("siteElevationSupported", staticSiteElevSupported[tNum] ?: true)
             put("active", JSONObject().apply {
                 put("telescope", tNum)
                 put("camera", aCam)
@@ -874,9 +975,12 @@ class SeestarSession {
 
         if (telList.isNotEmpty()) {
             val tConn = c.safeGet("telescope", tNum, "connected", false) == true
+            val tName = staticTelName.computeIfAbsent(tNum) {
+                c.safeGet("telescope", tNum, "name", "Telescope $tNum").toString()
+            }
             val td = JSONObject().apply {
                 put("deviceNumber", tNum)
-                put("name", c.safeGet("telescope", tNum, "name", "Telescope $tNum"))
+                put("name", tName)
                 put("connected", tConn)
             }
             if (tConn) {
@@ -889,11 +993,17 @@ class SeestarSession {
                 td.put("atPark", c.safeGet("telescope", tNum, "atpark", false) == true)
                 td.put("siteLatitude", c.safeGet("telescope", tNum, "sitelatitude", JSONObject.NULL))
                 td.put("siteLongitude", c.safeGet("telescope", tNum, "sitelongitude", JSONObject.NULL))
-                try {
-                    td.put("siteElevation", c.deviceGet("telescope", tNum, "siteelevation", quiet = true))
-                } catch (_: AlpacaException) {
+                if (staticSiteElevSupported[tNum] != false) {
+                    try {
+                        td.put("siteElevation", c.deviceGet("telescope", tNum, "siteelevation", quiet = true))
+                        staticSiteElevSupported[tNum] = true
+                    } catch (_: AlpacaException) {
+                        td.put("siteElevation", JSONObject.NULL)
+                        staticSiteElevSupported[tNum] = false
+                        snap.put("siteElevationSupported", false)
+                    }
+                } else {
                     td.put("siteElevation", JSONObject.NULL)
-                    snap.put("siteElevationSupported", false)
                 }
             }
             snap.put("telescope", td)
@@ -904,7 +1014,9 @@ class SeestarSession {
             for (camDev in camList) {
                 val cNum = camDev.optInt("deviceNumber", 0)
                 val cConn = c.safeGet("camera", cNum, "connected", false) == true
-                val cName = c.safeGet("camera", cNum, "name", camDev.optString("deviceName", "Camera $cNum")).toString()
+                val cached = staticCamInfo[cNum]
+                val cName = cached?.optString("name")?.takeIf { it.isNotEmpty() }
+                    ?: c.safeGet("camera", cNum, "name", camDev.optString("deviceName", "Camera $cNum")).toString()
                 val cd = JSONObject().apply {
                     put("deviceNumber", cNum)
                     put("name", cName)
@@ -912,16 +1024,26 @@ class SeestarSession {
                     put("connected", cConn)
                 }
                 if (cConn) {
+                    val info = cached ?: JSONObject().apply {
+                        put("name", cName)
+                        put("cameraXSize", c.safeGet("camera", cNum, "cameraxsize", 3840))
+                        put("cameraYSize", c.safeGet("camera", cNum, "cameraysize", 2160))
+                        put("pixelSizeX", c.safeGet("camera", cNum, "pixelsizex", 2.9))
+                        put("pixelSizeY", c.safeGet("camera", cNum, "pixelsizey", 2.9))
+                        put("sensorName", c.safeGet("camera", cNum, "sensorname", ""))
+                        put("canFastReadout", c.queryCanFastReadout(cNum))
+                    }.also { staticCamInfo[cNum] = it }
                     cd.put("cameraState", c.safeGet("camera", cNum, "camerastate", 0))
                     cd.put("imageReady", c.safeGet("camera", cNum, "imageready", false) == true)
                     cd.put("percentCompleted", c.safeGet("camera", cNum, "percentcompleted", 0))
-                    cd.put("cameraXSize", c.safeGet("camera", cNum, "cameraxsize", 3840))
-                    cd.put("cameraYSize", c.safeGet("camera", cNum, "cameraysize", 2160))
-                    cd.put("pixelSizeX", c.safeGet("camera", cNum, "pixelsizex", 2.9))
-                    cd.put("pixelSizeY", c.safeGet("camera", cNum, "pixelsizey", 2.9))
+                    cd.put("cameraXSize", info.opt("cameraXSize"))
+                    cd.put("cameraYSize", info.opt("cameraYSize"))
+                    cd.put("pixelSizeX", info.opt("pixelSizeX"))
+                    cd.put("pixelSizeY", info.opt("pixelSizeY"))
+                    cd.put("sensorName", info.opt("sensorName"))
+                    cd.put("canFastReadout", info.optBoolean("canFastReadout", false))
                     cd.put("gain", c.safeGet("camera", cNum, "gain", JSONObject.NULL))
                     cd.put("ccdTemperature", c.safeGet("camera", cNum, "ccdtemperature", JSONObject.NULL))
-                    cd.put("sensorName", c.safeGet("camera", cNum, "sensorname", ""))
                     cd.put("lastExposureDuration", c.safeGet("camera", cNum, "lastexposureduration", JSONObject.NULL))
                 }
                 camsMap.put(cNum.toString(), cd)
@@ -938,7 +1060,9 @@ class SeestarSession {
 
         if (focList.isNotEmpty()) {
             val fConn = c.safeGet("focuser", fNum, "connected", false) == true
-            val fName = c.safeGet("focuser", fNum, "name", "Focuser $fNum").toString()
+            val cachedFoc = staticFocInfo[fNum]
+            val fName = cachedFoc?.optString("name")?.takeIf { it.isNotEmpty() }
+                ?: c.safeGet("focuser", fNum, "name", "Focuser $fNum").toString()
             val fd = JSONObject().apply {
                 put("deviceNumber", fNum)
                 put("name", fName)
@@ -946,9 +1070,13 @@ class SeestarSession {
                 put("connected", fConn)
             }
             if (fConn) {
+                val fInfo = cachedFoc ?: JSONObject().apply {
+                    put("name", fName)
+                    put("maxStep", c.safeGet("focuser", fNum, "maxstep", 4000))
+                }.also { staticFocInfo[fNum] = it }
                 fd.put("position", c.safeGet("focuser", fNum, "position", 0))
                 fd.put("isMoving", c.safeGet("focuser", fNum, "ismoving", false) == true)
-                fd.put("maxStep", c.safeGet("focuser", fNum, "maxstep", 4000))
+                fd.put("maxStep", fInfo.opt("maxStep"))
                 fd.put("temperature", c.safeGet("focuser", fNum, "temperature", JSONObject.NULL))
             }
             snap.put("focuser", fd)
@@ -956,14 +1084,21 @@ class SeestarSession {
 
         if (fwList.isNotEmpty()) {
             val fwConn = c.safeGet("filterwheel", fwNum, "connected", false) == true
+            val cachedFw = staticFwInfo[fwNum]
+            val fwName = cachedFw?.optString("name")?.takeIf { it.isNotEmpty() }
+                ?: c.safeGet("filterwheel", fwNum, "name", "Filter Wheel").toString()
             val fwd = JSONObject().apply {
                 put("deviceNumber", fwNum)
-                put("name", c.safeGet("filterwheel", fwNum, "name", "Filter Wheel"))
+                put("name", fwName)
                 put("connected", fwConn)
             }
             if (fwConn) {
+                val fwInfo = cachedFw ?: JSONObject().apply {
+                    put("name", fwName)
+                    put("names", c.safeGet("filterwheel", fwNum, "names", JSONArray()))
+                }.also { staticFwInfo[fwNum] = it }
                 fwd.put("position", c.safeGet("filterwheel", fwNum, "position", -1))
-                fwd.put("names", c.safeGet("filterwheel", fwNum, "names", JSONArray()))
+                fwd.put("names", fwInfo.optJSONArray("names") ?: JSONArray())
             }
             snap.put("filterwheel", fwd)
         }
@@ -972,19 +1107,26 @@ class SeestarSession {
         if (swList.isNotEmpty()) {
             val swConn = c.safeGet("switch", swNum, "connected", false) == true
             if (swConn) {
-                val maxSw = (c.safeGet("switch", swNum, "maxswitch", 0) as? Number)?.toInt() ?: 0
-                for (idx in 0 until minOf(maxSw, 8)) {
-                    val sw = JSONObject().apply {
-                        put("id", idx)
-                        put("name", safeIdGet(c, swNum, "getswitchname", idx, "Switch $idx"))
-                        put("description", safeIdGet(c, swNum, "getswitchdescription", idx, ""))
-                        put("value", safeIdGet(c, swNum, "getswitchvalue", idx, 0.0))
-                        put("min", safeIdGet(c, swNum, "minswitchvalue", idx, 0.0))
-                        put("max", safeIdGet(c, swNum, "maxswitchvalue", idx, 1.0))
-                        put("step", safeIdGet(c, swNum, "switchstep", idx, 1.0))
-                        put("canWrite", safeIdGet(c, swNum, "canwrite", idx, true) == true)
-                        put("state", safeIdGet(c, swNum, "getswitch", idx, false) == true)
+                val metaArr = staticSwMeta[swNum] ?: JSONArray().apply {
+                    val maxSw = (c.safeGet("switch", swNum, "maxswitch", 0) as? Number)?.toInt() ?: 0
+                    for (idx in 0 until minOf(maxSw, 8)) {
+                        put(JSONObject().apply {
+                            put("id", idx)
+                            put("name", safeIdGet(c, swNum, "getswitchname", idx, "Switch $idx"))
+                            put("description", safeIdGet(c, swNum, "getswitchdescription", idx, ""))
+                            put("min", safeIdGet(c, swNum, "minswitchvalue", idx, 0.0))
+                            put("max", safeIdGet(c, swNum, "maxswitchvalue", idx, 1.0))
+                            put("step", safeIdGet(c, swNum, "switchstep", idx, 1.0))
+                            put("canWrite", safeIdGet(c, swNum, "canwrite", idx, true) == true)
+                        })
                     }
+                }.also { staticSwMeta[swNum] = it }
+                for (i in 0 until metaArr.length()) {
+                    val m = metaArr.getJSONObject(i)
+                    val idx = m.getInt("id")
+                    val sw = JSONObject(m.toString())
+                    sw.put("value", safeIdGet(c, swNum, "getswitchvalue", idx, 0.0))
+                    sw.put("state", safeIdGet(c, swNum, "getswitch", idx, false) == true)
                     switchesArr.put(sw)
                 }
             }

@@ -40,6 +40,8 @@ class LocalWebServer(
     private val lastFastGain = ConcurrentHashMap<Int, Int>()
     private val lastFastBin = ConcurrentHashMap<Int, Int>()
     private val lastFastFrameMs = ConcurrentHashMap<Int, Long>()
+    private val fastFrameSeqs = ConcurrentHashMap<Int, AtomicLong>()
+    @Volatile private var lastStatusSnapshot: JSONObject? = null
     private val clearSkyBaseline = ConcurrentHashMap<Int, Double>()
     private val cloudHistory = ConcurrentHashMap<Int, java.util.ArrayDeque<Double>>()
     private val cloudAlertFlags = ConcurrentHashMap<Int, Boolean>()
@@ -494,7 +496,15 @@ class LocalWebServer(
                         .put("lastPort", prefs.getInt("last_port", SEESTAR_ALPACA_PORT))
                 )
             }
-            "/api/status" -> sendJson(out, enrichStatusWithLiveFrameState(session.snapshot()))
+            "/api/status" -> {
+                val lite = qs["lite"] == "1"
+                val base = if (lite) {
+                    lastStatusSnapshot?.let { JSONObject(it.toString()) } ?: session.snapshot().also { lastStatusSnapshot = JSONObject(it.toString()) }
+                } else {
+                    session.snapshot().also { lastStatusSnapshot = JSONObject(it.toString()) }
+                }
+                sendJson(out, enrichStatusWithLiveFrameState(base))
+            }
             "/api/autofocus/status" -> sendJson(out, autoFocus.statusJson())
             "/api/stack/status" -> sendJson(out, liveStack.statusJson())
             "/api/storage" -> sendJson(out, buildStorageReport())
@@ -565,12 +575,14 @@ class LocalWebServer(
             }
             "/api/camera/fast.jpg" -> {
                 val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
-                val doExpose = qs["expose"] == "1"
-                val maxDim = (qs["maxDim"]?.toIntOrNull() ?: 800).coerceIn(320, 1280)
-                val quality = (qs["quality"]?.toIntOrNull() ?: 76).coerceIn(45, 92)
+                val doExpose = qs["expose"] != "0"
+                val maxDim = (qs["maxDim"]?.toIntOrNull() ?: 640).coerceIn(240, 1280)
+                val quality = (qs["quality"]?.toIntOrNull() ?: 72).coerceIn(40, 92)
                 val t0 = System.currentTimeMillis()
-                val (img, stats, meta) = if (doExpose) {
-                    val c = session.requireClient()
+                val c = session.requireClient()
+                var expWaitMs = 0L
+                var fastReadoutUsed = false
+                if (doExpose) {
                     if (autoFocus.activeCamera() == cam) {
                         throw IllegalStateException("Autofocus is using camera $cam.")
                     }
@@ -588,34 +600,61 @@ class LocalWebServer(
                             } catch (_: Throwable) {}
                         }
                     }
-                    val exp = (qs["exp"]?.toDoubleOrNull() ?: 0.5).coerceIn(0.05, 15.0)
+                    if (c.queryCanFastReadout(cam)) {
+                        try {
+                            c.devicePut("camera", cam, "fastreadout", mapOf("FastReadout" to true))
+                            fastReadoutUsed = true
+                        } catch (_: Throwable) {}
+                    }
+                    val exp = (qs["exp"]?.toDoubleOrNull() ?: 0.2).coerceIn(0.02, 15.0)
                     lastExposureSec[cam] = exp
                     // Cancel any background watcher for this cam so we own the pull tightly
                     genFor(cam).incrementAndGet()
                     watchingFor(cam).set(false)
+                    val tExpStart = System.currentTimeMillis()
                     c.devicePut("camera", cam, "startexposure", mapOf("Duration" to exp, "Light" to true))
-                    val deadline = System.currentTimeMillis() + (exp * 1000.0).toLong() + 12000L
-                    val initialSleep = max(30L, min(180L, (exp * 350.0).toLong()))
+                    val deadline = tExpStart + (exp * 1000.0).toLong() + 12000L
+                    val initialSleep = max(15L, min(140L, (exp * 450.0).toLong()))
                     Thread.sleep(initialSleep)
+                    var pollCount = 0
                     while (System.currentTimeMillis() < deadline) {
-                        val ready = try { c.deviceGet("camera", cam, "imageready") == true } catch (_: Throwable) { false }
+                        val ready = try { c.deviceGet("camera", cam, "imageready", quiet = true) == true } catch (_: Throwable) { false }
                         if (ready) break
-                        Thread.sleep(35L)
+                        pollCount++
+                        if (pollCount % 8 == 0) {
+                            val st = (c.safeGet("camera", cam, "camerastate", 2) as? Number)?.toInt() ?: 2
+                            if (st == 5) throw IllegalStateException("Camera $cam entered error state.")
+                        }
+                        Thread.sleep(20L)
                     }
-                    fetchAndCache(cam, force = true, fast = true)
-                } else {
-                    fetchAndCache(cam, force = false, fast = true)
+                    expWaitMs = (System.currentTimeMillis() - tExpStart).coerceAtLeast(1L)
                 }
+                // Direct strided fast download & decode — skips session.snapshot() (55 HTTP GETs!) and 16MB full-frame copy!
+                val fastRes = c.fetchCameraImageFast(cam, maxDim, defaultSeestarGrbg = session.isSeestar())
+                val img = fastRes.image
+                val dlMs = fastRes.downloadAndDecodeMs
+                val tEnc0 = System.currentTimeMillis()
+                val stats = FitsUtils.computeStats(img, bins = 32, includeFocus = false)
+                recordCloudSample(cam, stats.median.toDouble())
                 val black = qs["black"]?.toDoubleOrNull() ?: stats.autoBlack
                 val mid = qs["mid"]?.toDoubleOrNull() ?: stats.autoMid
                 val white = qs["white"]?.toDoubleOrNull() ?: stats.autoWhite
                 val jpg = FitsUtils.encodeJpeg(img, black, mid, white, maxDim, quality)
+                val encMs = (System.currentTimeMillis() - tEnc0).coerceAtLeast(1L)
                 val dtMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 lastFastFrameMs[cam] = dtMs
+                val seq = fastFrameSeqs.computeIfAbsent(cam) { AtomicLong(0L) }.incrementAndGet()
                 val alert = if (cloudAlertFlags[cam] == true) "1" else "0"
                 val extraHdr =
                     "X-Frame-Ms: $dtMs\r\n" +
-                    "X-Frame-Seq: ${meta.optLong("frameSeq", 0L)}\r\n" +
+                    "X-Timing-Exp-Ms: $expWaitMs\r\n" +
+                    "X-Timing-Dl-Ms: $dlMs\r\n" +
+                    "X-Timing-Enc-Ms: $encMs\r\n" +
+                    "X-Raw-Bytes: ${fastRes.rawBytes}\r\n" +
+                    "X-Raw-W: ${fastRes.rawWidth}\r\n" +
+                    "X-Raw-H: ${fastRes.rawHeight}\r\n" +
+                    "X-Fast-Readout: ${if (fastReadoutUsed) "1" else "0"}\r\n" +
+                    "X-Frame-Seq: $seq\r\n" +
                     "X-Sky-Median: ${stats.median}\r\n" +
                     "X-Cloud-Alert: $alert\r\n" +
                     "X-Width: ${img.width}\r\n" +
@@ -797,6 +836,10 @@ class LocalWebServer(
                     .apply()
                 synchronized(frameLock) { cachedFrames.clear(); cachedStats.clear(); cachedMeta.clear() }
                 frameSeqs.clear()
+                fastFrameSeqs.clear()
+                lastStatusSnapshot = null
+                lastFastGain.clear()
+                lastFastBin.clear()
                 lastPullErrors.clear()
                 val connRes = if (b.optBoolean("connectDevices", true)) session.connectAll(true) else JSONObject()
                 return sendJson(out, JSONObject().put("session", desc).put("connected", connRes))
@@ -807,6 +850,10 @@ class LocalWebServer(
                 liveStack.clearAll()
                 session.detach()
                 synchronized(frameLock) { cachedFrames.clear(); cachedStats.clear(); cachedMeta.clear() }
+                fastFrameSeqs.clear()
+                lastStatusSnapshot = null
+                lastFastGain.clear()
+                lastFastBin.clear()
                 lastPullErrors.clear()
                 return sendJson(out, JSONObject().put("session", session.describe()))
             }

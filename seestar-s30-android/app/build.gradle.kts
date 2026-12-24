@@ -11,8 +11,8 @@ android {
         applicationId = "com.seestar.s30pro.alpaca"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "3.3.0"
+        versionCode = 16
+        versionName = "3.4.0"
     }
 
     buildTypes {

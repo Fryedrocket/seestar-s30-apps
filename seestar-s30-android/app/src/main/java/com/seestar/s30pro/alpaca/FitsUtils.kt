@@ -233,6 +233,179 @@ object ImageMath {
         return DecodedImage(width, height, channels, out, "imagebytes", bayer)
     }
 
+    /**
+     * Direct strided ImageBytes decoder for Fast Live Preview.
+     * Samples only the target preview grid directly from the column-major raw buffer,
+     * skipping 94%-98% of pixels and avoiding a 16.6 MB full-frame ShortArray allocation.
+     */
+    fun decodeImageBytesFast(raw: ByteArray, maxDim: Int = 720, bayerHint: String? = null): DecodedImage {
+        if (raw.size < 44) throw IllegalArgumentException("ImageBytes too short (${raw.size} B)")
+        val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        val metaVer = buf.int
+        val errNum = buf.int
+        buf.int // clientTx
+        buf.int // serverTx
+        val dataStart = buf.int
+        val imageElemType = buf.int
+        val transElemType = buf.int
+        val rank = buf.int
+        val width = max(0, buf.int)
+        val height = max(0, buf.int)
+        val dim3 = max(0, buf.int)
+
+        if (metaVer != 1) throw IllegalArgumentException("Unsupported MetadataVersion: $metaVer")
+        if (errNum != 0) {
+            val msg = if (dataStart in 0 until raw.size) {
+                String(raw, dataStart, raw.size - dataStart, Charsets.UTF_8)
+            } else ""
+            throw RuntimeException("Alpaca ImageBytes error $errNum: $msg")
+        }
+        if (width <= 0 || height <= 0) throw IllegalArgumentException("Invalid image dimensions: ${width}x$height")
+        if (dataStart < 44 || dataStart > raw.size) {
+            throw IllegalArgumentException("Invalid ImageBytes DataStart: $dataStart")
+        }
+
+        val planes = if (rank == 3) max(1, dim3) else 1
+        val srcChannels = if (rank == 3 && dim3 >= 3) 3 else 1
+        val es = elemByteSize(transElemType)
+        val expectedBytes = width.toLong() * height.toLong() * planes.toLong() * es.toLong()
+        if (raw.size - dataStart < expectedBytes) {
+            throw IllegalArgumentException("ImageBytes truncated: got ${raw.size - dataStart} B, expected $expectedBytes B")
+        }
+
+        val targetMax = max(160, maxDim)
+        val scale = max(1, ceil(max(width, height).toDouble() / targetMax.toDouble()).toInt())
+        val isBayer = srcChannels == 1 && bayerHint != null && width >= 2 && height >= 2
+        val step = if (isBayer && scale >= 2) (scale and -2) else scale
+        val dstW = max(1, if (isBayer) min(width / 2, width / max(1, step)) else width / max(1, step))
+        val dstH = max(1, if (isBayer) min(height / 2, height / max(1, step)) else height / max(1, step))
+
+        val isByte = transElemType == IMAGEBYTES_BYTE || imageElemType == IMAGEBYTES_BYTE
+        val isInt16 = transElemType == IMAGEBYTES_INT16 || imageElemType == IMAGEBYTES_INT16
+        val isFloat = transElemType == IMAGEBYTES_SINGLE || transElemType == IMAGEBYTES_DOUBLE
+
+        fun readSampleU16(byteOffset: Int): Int {
+            val v: Double = when (transElemType) {
+                IMAGEBYTES_BYTE -> return (raw[byteOffset].toInt() and 0xFF) * 257
+                IMAGEBYTES_INT16 -> {
+                    val s = buf.getShort(byteOffset).toInt()
+                    return if (s < 0) min(65535, s + 32768) else min(65535, s)
+                }
+                IMAGEBYTES_UINT16 -> {
+                    val u = (raw[byteOffset].toInt() and 0xFF) or ((raw[byteOffset + 1].toInt() and 0xFF) shl 8)
+                    return if (isByte) min(65535, u * 257) else u
+                }
+                IMAGEBYTES_INT32 -> buf.getInt(byteOffset).toDouble()
+                IMAGEBYTES_UINT32 -> (buf.getInt(byteOffset).toLong() and 0xFFFFFFFFL).toDouble()
+                IMAGEBYTES_SINGLE -> {
+                    val f = buf.getFloat(byteOffset).toDouble()
+                    if (!f.isFinite()) 0.0 else if (isFloat && f in 0.0..1.0) f * 65535.0 else f
+                }
+                IMAGEBYTES_DOUBLE -> {
+                    val d = buf.getDouble(byteOffset)
+                    if (!d.isFinite()) 0.0 else if (isFloat && d in 0.0..1.0) d * 65535.0 else d
+                }
+                IMAGEBYTES_INT64 -> buf.getLong(byteOffset).toDouble()
+                IMAGEBYTES_UINT64 -> buf.getLong(byteOffset).toDouble()
+                else -> 0.0
+            }
+            val scaled = if (isByte) v * 257.0 else if (isInt16 && v < 0) v + 32768.0 else v
+            return if (!scaled.isFinite()) 0 else max(0, min(65535, scaled.roundToInt()))
+        }
+
+        if (isBayer) {
+            val pat = bayerHint!!
+            val out = ShortArray(dstW * dstH * 3)
+            val bayerStep = if (step >= 2) step else 2
+            val effW = max(1, min(dstW, (width - 2) / bayerStep + 1))
+            val effH = max(1, min(dstH, (height - 2) / bayerStep + 1))
+            // Map the 2x2 Bayer offsets directly from pattern
+            val rDx: Int; val rDy: Int; val bDx: Int; val bDy: Int
+            val g1Dx: Int; val g1Dy: Int; val g2Dx: Int; val g2Dy: Int
+            when (pat) {
+                "GRBG" -> { g1Dx = 0; g1Dy = 0; rDx = 1; rDy = 0; bDx = 0; bDy = 1; g2Dx = 1; g2Dy = 1 }
+                "GBRG" -> { g1Dx = 0; g1Dy = 0; bDx = 1; bDy = 0; rDx = 0; rDy = 1; g2Dx = 1; g2Dy = 1 }
+                "BGGR" -> { bDx = 0; bDy = 0; g1Dx = 1; g1Dy = 0; g2Dx = 0; g2Dy = 1; rDx = 1; rDy = 1 }
+                else -> { rDx = 0; rDy = 0; g1Dx = 1; g1Dy = 0; g2Dx = 0; g2Dy = 1; bDx = 1; bDy = 1 }
+            }
+            val fastU16 = transElemType == IMAGEBYTES_UINT16 && !isByte
+            for (y in 0 until effH) {
+                val sy = min(height - 2, (y * bayerStep) and -2)
+                val dstRow = y * effW * 3
+                for (x in 0 until effW) {
+                    val sx = min(width - 2, (x * bayerStep) and -2)
+                    val dst = dstRow + x * 3
+                    if (fastU16) {
+                        val oR = dataStart + ((sx + rDx) * height + (sy + rDy)) * 2
+                        val oG1 = dataStart + ((sx + g1Dx) * height + (sy + g1Dy)) * 2
+                        val oG2 = dataStart + ((sx + g2Dx) * height + (sy + g2Dy)) * 2
+                        val oB = dataStart + ((sx + bDx) * height + (sy + bDy)) * 2
+                        val r = (raw[oR].toInt() and 0xFF) or ((raw[oR + 1].toInt() and 0xFF) shl 8)
+                        val g1 = (raw[oG1].toInt() and 0xFF) or ((raw[oG1 + 1].toInt() and 0xFF) shl 8)
+                        val g2 = (raw[oG2].toInt() and 0xFF) or ((raw[oG2 + 1].toInt() and 0xFF) shl 8)
+                        val b = (raw[oB].toInt() and 0xFF) or ((raw[oB + 1].toInt() and 0xFF) shl 8)
+                        out[dst] = r.toShort()
+                        out[dst + 1] = ((g1 + g2) shr 1).toShort()
+                        out[dst + 2] = b.toShort()
+                    } else {
+                        val r = readSampleU16(dataStart + ((sx + rDx) * height + (sy + rDy)) * es)
+                        val g1 = readSampleU16(dataStart + ((sx + g1Dx) * height + (sy + g1Dy)) * es)
+                        val g2 = readSampleU16(dataStart + ((sx + g2Dx) * height + (sy + g2Dy)) * es)
+                        val b = readSampleU16(dataStart + ((sx + bDx) * height + (sy + bDy)) * es)
+                        out[dst] = r.toShort()
+                        out[dst + 1] = ((g1 + g2) shr 1).toShort()
+                        out[dst + 2] = b.toShort()
+                    }
+                }
+            }
+            return DecodedImage(effW, effH, 3, out, "imagebytes_fast", null)
+        }
+
+        val out = ShortArray(dstW * dstH * srcChannels)
+        if (transElemType == IMAGEBYTES_UINT16 && srcChannels == 1 && planes == 1 && !isByte) {
+            for (y in 0 until dstH) {
+                val sy = y * step
+                val dstRow = y * dstW
+                for (x in 0 until dstW) {
+                    val idx = dataStart + ((x * step) * height + sy) * 2
+                    out[dstRow + x] = ((raw[idx].toInt() and 0xFF) or ((raw[idx + 1].toInt() and 0xFF) shl 8)).toShort()
+                }
+            }
+        } else if (transElemType == IMAGEBYTES_UINT16 && srcChannels == 3 && planes == 3 && !isByte) {
+            for (y in 0 until dstH) {
+                val sy = y * step
+                val dstRow = y * dstW * 3
+                for (x in 0 until dstW) {
+                    val srcOff = dataStart + ((x * step) * height + sy) * 6
+                    val dst = dstRow + x * 3
+                    out[dst] = ((raw[srcOff].toInt() and 0xFF) or ((raw[srcOff + 1].toInt() and 0xFF) shl 8)).toShort()
+                    out[dst + 1] = ((raw[srcOff + 2].toInt() and 0xFF) or ((raw[srcOff + 3].toInt() and 0xFF) shl 8)).toShort()
+                    out[dst + 2] = ((raw[srcOff + 4].toInt() and 0xFF) or ((raw[srcOff + 5].toInt() and 0xFF) shl 8)).toShort()
+                }
+            }
+        } else if (planes > 1) {
+            for (y in 0 until dstH) {
+                val sy = y * step
+                for (x in 0 until dstW) {
+                    val srcBase = dataStart + ((x * step) * height + sy) * planes * es
+                    val dstBase = (y * dstW + x) * srcChannels
+                    for (c in 0 until srcChannels) {
+                        out[dstBase + c] = readSampleU16(srcBase + c * es).toShort()
+                    }
+                }
+            }
+        } else {
+            for (y in 0 until dstH) {
+                val sy = y * step
+                val dstRow = y * dstW
+                for (x in 0 until dstW) {
+                    out[dstRow + x] = readSampleU16(dataStart + ((x * step) * height + sy) * es).toShort()
+                }
+            }
+        }
+        return DecodedImage(dstW, dstH, srcChannels, out, "imagebytes_fast", null)
+    }
+
     fun decodeImageArrayJson(payload: JSONObject, bayerHint: String? = null): DecodedImage {
         val arr = payload.optJSONArray("Value") ?: throw IllegalArgumentException("Empty imagearray")
         val width = arr.length()
@@ -511,6 +684,8 @@ object ImageMath {
         return ((m - 1.0) * x) / (((2.0 * m - 1.0) * x) - m)
     }
 
+    private val lutCache = ThreadLocal.withInitial { IntArray(65536) }
+
     fun renderArgb(
         img: DecodedImage,
         black: Double,
@@ -523,12 +698,22 @@ object ImageMath {
         val dstH = max(1, img.height / scale)
         val span = max(1e-4, white - black)
 
-        val lut = IntArray(65536) { i ->
-            val norm = (i / 65535.0 - black) / span
-            when {
+        val lut = lutCache.get()!!
+        val blackU = black * 65535.0
+        val invSpanU = 1.0 / (span * 65535.0)
+        val isLinear = abs(mid - 0.5) < 1e-4
+        val mSub1 = mid - 1.0
+        val m2Sub1 = 2.0 * mid - 1.0
+        for (i in 0 until 65536) {
+            val norm = (i - blackU) * invSpanU
+            lut[i] = when {
                 norm <= 0.0 -> 0
                 norm >= 1.0 -> 255
-                else -> max(0, min(255, (mtf(norm, mid) * 255.0).roundToInt()))
+                isLinear -> max(0, min(255, (norm * 255.0 + 0.5).toInt()))
+                else -> {
+                    val v = (mSub1 * norm) / (m2Sub1 * norm - mid)
+                    max(0, min(255, (v * 255.0 + 0.5).toInt()))
+                }
             }
         }
 
@@ -681,6 +866,9 @@ object ImageMath {
 object FitsUtils {
     fun decodeImageBytes(raw: ByteArray, bayerHint: String? = null): DecodedImage =
         ImageMath.decodeImageBytes(raw, bayerHint)
+
+    fun decodeImageBytesFast(raw: ByteArray, maxDim: Int = 720, bayerHint: String? = null): DecodedImage =
+        ImageMath.decodeImageBytesFast(raw, maxDim, bayerHint)
 
     fun decodeImageArrayJson(payload: JSONObject, bayerHint: String? = null): DecodedImage =
         ImageMath.decodeImageArrayJson(payload, bayerHint)

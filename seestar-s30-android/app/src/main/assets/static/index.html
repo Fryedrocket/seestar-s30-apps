@@ -165,6 +165,32 @@
                     </button>
                   </div>
                 </div>
+                <div id="fast-ctrl-strip-0" class="fast-ctrl-strip" hidden>
+                  <div class="fast-ctrl-row">
+                    <select id="fast-exp-0" class="fast-sel" data-fast-opt="exp" data-cam="0" aria-label="Tele fast exposure">
+                      <option value="0.05">0.05s</option>
+                      <option value="0.1">0.1s</option>
+                      <option value="0.2" selected>0.2s</option>
+                      <option value="0.5">0.5s</option>
+                      <option value="1.0">1.0s</option>
+                    </select>
+                    <select id="fast-bin-0" class="fast-sel" data-fast-opt="bin" data-cam="0" aria-label="Tele fast binning">
+                      <option value="1">1×1</option>
+                      <option value="2" selected>2×2</option>
+                      <option value="4">4×4</option>
+                    </select>
+                    <select id="fast-res-0" class="fast-sel" data-fast-opt="maxDim" data-cam="0" aria-label="Tele fast resolution">
+                      <option value="480">480p</option>
+                      <option value="640" selected>640p</option>
+                      <option value="800">800p</option>
+                    </select>
+                    <select id="fast-mode-0" class="fast-sel" data-fast-opt="mode" data-cam="0" aria-label="Tele fast mode">
+                      <option value="expose" selected>Expose</option>
+                      <option value="pull">Pull Only</option>
+                    </select>
+                  </div>
+                  <div id="fast-diag-0" class="fast-diag-line mono">Waiting for first fast frame…</div>
+                </div>
               </section>
 
               <!-- Wide-Angle IMX586 (cam=1) -->
@@ -222,6 +248,32 @@
                       <span class="mini-shutter-inner"></span>
                     </button>
                   </div>
+                </div>
+                <div id="fast-ctrl-strip-1" class="fast-ctrl-strip" hidden>
+                  <div class="fast-ctrl-row">
+                    <select id="fast-exp-1" class="fast-sel" data-fast-opt="exp" data-cam="1" aria-label="Wide fast exposure">
+                      <option value="0.05">0.05s</option>
+                      <option value="0.1" selected>0.1s</option>
+                      <option value="0.2">0.2s</option>
+                      <option value="0.5">0.5s</option>
+                      <option value="1.0">1.0s</option>
+                    </select>
+                    <select id="fast-bin-1" class="fast-sel" data-fast-opt="bin" data-cam="1" aria-label="Wide fast binning">
+                      <option value="1">1×1</option>
+                      <option value="2" selected>2×2</option>
+                      <option value="4">4×4</option>
+                    </select>
+                    <select id="fast-res-1" class="fast-sel" data-fast-opt="maxDim" data-cam="1" aria-label="Wide fast resolution">
+                      <option value="480" selected>480p</option>
+                      <option value="640">640p</option>
+                      <option value="800">800p</option>
+                    </select>
+                    <select id="fast-mode-1" class="fast-sel" data-fast-opt="mode" data-cam="1" aria-label="Wide fast mode">
+                      <option value="expose" selected>Expose</option>
+                      <option value="pull">Pull Only</option>
+                    </select>
+                  </div>
+                  <div id="fast-diag-1" class="fast-diag-line mono">Waiting for first fast frame…</div>
                 </div>
               </section>
             </div>
@@ -624,7 +676,7 @@
             <div class="card" id="update-card">
               <div class="card-head">
                 <h2>App Updates</h2>
-                <span id="update-state-pill" class="badge">v3.3.0</span>
+                <span id="update-state-pill" class="badge">v3.4.0</span>
               </div>
               <p id="update-status-text" class="muted" style="margin:0 0 0.55rem;font-size:0.82rem">UI, framing, and feature updates apply live inside the app — no APK download needed.</p>
               <div id="update-notes" class="hint" style="margin:0 0 0.55rem;white-space:pre-line" hidden></div>
@@ -825,69 +877,110 @@
     </div>
   </dialog>
 
-  <!-- Native Sheet: Framing Assistant -->
+  <!-- Native Sheet: Visual Framing Assistant -->
   <dialog id="framing-dialog" closedby="any" aria-labelledby="framing-dialog-title">
     <div class="dialog-header">
       <h1 id="framing-dialog-title">Framing Assistant</h1>
       <form method="dialog"><button type="submit" class="icon-btn icon-btn-sm" aria-label="Close">×</button></form>
     </div>
     <div class="dialog-body">
-      <div>
-        <span class="metric-k">COMPOSITION &amp; RETICLE OVERLAY</span>
-        <div class="overlay-seg is-four" role="group" aria-label="Framing guide" style="margin-top:0.35rem">
-          <button type="button" data-overlay-mode="off" aria-pressed="true">Off</button>
-          <button type="button" data-overlay-mode="cross" aria-pressed="false">Cross</button>
-          <button type="button" data-overlay-mode="thirds" aria-pressed="false">Thirds</button>
-          <button type="button" data-overlay-mode="golden" aria-pressed="false">Golden</button>
-          <button type="button" data-overlay-mode="bullseye" aria-pressed="false">Target</button>
-          <button type="button" data-overlay-mode="telebox" aria-pressed="false">Tele Box</button>
-          <button type="button" data-overlay-mode="mosaic" aria-pressed="false">Mosaic</button>
-          <button type="button" data-overlay-mode="all" aria-pressed="false">All</button>
-        </div>
+      <div class="frame-mode-tabs" role="group" aria-label="Framing mode">
+        <button type="button" id="btn-frame-tab-comp" data-frame-tab="comp" aria-pressed="true">Single Frame</button>
+        <button type="button" id="btn-frame-tab-mosaic" data-frame-tab="mosaic" aria-pressed="false">Mosaic Grid</button>
+      </div>
+
+      <!-- Interactive Live Framing Canvas -->
+      <div class="frame-canvas-wrap">
+        <canvas id="frame-preview-canvas" width="640" height="360" aria-label="Interactive framing assistant preview"></canvas>
+        <span class="frame-canvas-hint">Drag target to compose offset</span>
+      </div>
+
+      <div id="frame-fit-bar" class="frame-fit-bar">
+        <span id="frame-fit-text">Pick a target or enter size to check S30 Pro FOV fit.</span>
+        <span id="frame-fit-badge" class="badge mono">276′×156′</span>
       </div>
 
       <div class="form-grid">
         <label class="field">
-          <span>Mosaic Grid</span>
-          <select id="frame-mosaic-grid">
-            <option value="1x1" selected>1×1 (Single)</option>
-            <option value="2x1">2×1 Horizontal</option>
-            <option value="1x2">1×2 Vertical</option>
-            <option value="2x2">2×2 Mosaic</option>
-            <option value="3x3">3×3 Mosaic</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Target Reticle</span>
+          <span>Target Preset (Size)</span>
           <select id="frame-target-size">
-            <option value="0" selected>None</option>
-            <option value="178">M31 Andromeda (178′)</option>
-            <option value="120">North America (120′)</option>
-            <option value="110">M45 Pleiades (110′)</option>
-            <option value="85">M42 Orion (85′)</option>
-            <option value="80">Rosette (80′)</option>
-            <option value="27">M81 Galaxy (27′)</option>
-            <option value="20">M13 Cluster (20′)</option>
-            <option value="11">M51 Whirlpool (11′)</option>
+            <option value="0" selected>None (Guides only)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Preview Sensor</span>
+          <select id="frame-sensor-cam">
+            <option value="0" selected>Tele (4.6°×2.6°)</option>
+            <option value="1">Wide (63°×35°)</option>
           </select>
         </label>
       </div>
 
-      <div class="form-grid">
+      <div class="frame-size-grid">
+        <label class="field">
+          <span>Major (′)</span>
+          <input type="number" id="frame-maj" min="0" max="600" step="1" value="0">
+        </label>
+        <label class="field">
+          <span>Minor (′)</span>
+          <input type="number" id="frame-min" min="0" max="600" step="1" value="0">
+        </label>
+        <button type="button" id="btn-frame-auto-pa" class="btn btn-surface btn-sm" title="Apply catalog position angle">Auto PA</button>
+      </div>
+
+      <!-- Tab A: Single Frame Composition -->
+      <div id="frame-panel-comp" class="frame-subpanel">
+        <div>
+          <span class="metric-k">COMPOSITION &amp; RETICLE OVERLAY</span>
+          <div class="overlay-seg is-four" role="group" aria-label="Framing guide" style="margin-top:0.35rem">
+            <button type="button" data-overlay-mode="off" aria-pressed="true">Off</button>
+            <button type="button" data-overlay-mode="cross" aria-pressed="false">Cross</button>
+            <button type="button" data-overlay-mode="thirds" aria-pressed="false">Thirds</button>
+            <button type="button" data-overlay-mode="golden" aria-pressed="false">Golden</button>
+            <button type="button" data-overlay-mode="bullseye" aria-pressed="false">Target</button>
+            <button type="button" data-overlay-mode="telebox" aria-pressed="false">Tele Box</button>
+            <button type="button" data-overlay-mode="mosaic" aria-pressed="false">Mosaic</button>
+            <button type="button" data-overlay-mode="all" aria-pressed="false">All</button>
+          </div>
+        </div>
+
         <label class="slider-field">
-          <span>Rotation (PA) <output id="out-frame-pa" class="mono">0°</output></span>
+          <span>Rotation / PA <output id="out-frame-pa" class="mono">0°</output></span>
           <input type="range" id="frame-pa" min="-90" max="90" step="1" value="0">
         </label>
-        <label class="slider-field">
-          <span>Overlap <output id="out-frame-overlap" class="mono">15%</output></span>
-          <input type="range" id="frame-overlap" min="10" max="35" step="5" value="15">
+
+        <div class="frame-offset-row">
+          <span id="frame-offset-readout" class="mono muted">Offset: centered (ΔAz 0.0′, ΔAlt 0.0′)</span>
+          <button type="button" id="btn-frame-reset-offset" class="btn btn-surface btn-sm">Center</button>
+        </div>
+
+        <label class="toggle-chip" style="justify-content:space-between;inline-size:100%">
+          <span>Tap Live Preview to Place Marker (ΔAz/ΔAlt)</span>
+          <input type="checkbox" id="opt-tap-frame">
         </label>
       </div>
 
-      <label class="toggle-chip" style="justify-content:space-between;inline-size:100%">
-        <span>Tap Preview to Place Framing Marker (ΔAz/ΔAlt)</span>
-        <input type="checkbox" id="opt-tap-frame">
-      </label>
+      <!-- Tab B: Mosaic Grid -->
+      <div id="frame-panel-mosaic" class="frame-subpanel" hidden>
+        <div class="form-grid">
+          <label class="field">
+            <span>Mosaic Grid</span>
+            <select id="frame-mosaic-grid">
+              <option value="1x1" selected>1×1 (Single)</option>
+              <option value="2x1">2×1 Horizontal</option>
+              <option value="1x2">1×2 Vertical</option>
+              <option value="2x2">2×2 Mosaic</option>
+              <option value="3x2">3×2 Wide Mosaic</option>
+              <option value="3x3">3×3 Mosaic</option>
+            </select>
+          </label>
+          <label class="slider-field">
+            <span>Overlap <output id="out-frame-overlap" class="mono">15%</output></span>
+            <input type="range" id="frame-overlap" min="10" max="35" step="5" value="15">
+          </label>
+        </div>
+        <div id="frame-mosaic-summary" class="mono muted" style="font-size:0.75rem">Single frame: 4.6° × 2.6° (276′ × 156′)</div>
+      </div>
 
       <dl class="mini-specs">
         <div><dt>Tele FOV</dt><dd class="mono">4.6°×2.6° (276′×156′)</dd></div>

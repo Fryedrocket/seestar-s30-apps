@@ -85,6 +85,7 @@
       </div>
       <div class="object-badges">
         <span id="obj-alt-badge" class="badge">--</span>
+        <span id="obj-size-badge" class="badge badge-dim mono" hidden>--</span>
         <span id="obj-moon-sep" class="badge badge-dim" hidden>--</span>
         <span id="obj-coords" class="mono muted">--</span>
       </div>
@@ -97,7 +98,8 @@
 
       <div class="object-actions">
         <button type="button" id="btn-obj-goto" class="btn btn-primary btn-grow">GoTo</button>
-        <button type="button" id="btn-obj-shoot" class="btn btn-surface btn-grow">GoTo &amp; Shoot</button>
+        <button type="button" id="btn-obj-shoot" class="btn btn-surface btn-grow">Shoot</button>
+        <button type="button" id="btn-obj-frame" class="btn btn-surface">Frame</button>
         <button type="button" id="btn-obj-sync" class="btn btn-surface">Sync</button>
         <button type="button" id="btn-obj-center" class="btn btn-ghost">Center</button>
         <button type="button" id="btn-obj-stop" class="btn btn-danger" hidden>Stop</button>
@@ -126,32 +128,62 @@
     </div>
   </dialog>
 
-  <!-- Mosaic Framing Planner Sheet -->
+  <!-- Framing Assistant & Mosaic Planner Sheet -->
   <dialog id="mosaic-dialog" closedby="any" aria-labelledby="mosaic-title">
     <div class="dlg-head">
-      <h1 id="mosaic-title">Mosaic Planner (4.6°×2.6°)</h1>
+      <h1 id="mosaic-title">Framing Assistant (4.6°×2.6°)</h1>
       <form method="dialog"><button type="submit" class="hud-icon-btn small" aria-label="Close">×</button></form>
     </div>
     <div class="dlg-body">
-      <p class="muted" style="margin:0;font-size:0.8rem">Overlay a multi-panel S30 Pro telephoto grid centered on the selected target (or sky center).</p>
-      <div class="filter-chips" role="group" aria-label="Mosaic grid size">
-        <button type="button" class="chip" data-mos="1x1" aria-pressed="true">Off</button>
+      <div id="frame-fit-bar" class="frame-fit-box">
+        <span id="frame-fit-text">Select a target to evaluate S30 Pro FOV fit &amp; compose your frame.</span>
+      </div>
+
+      <div class="filter-chips" role="group" aria-label="Framing grid">
+        <button type="button" class="chip" data-mos="off" aria-pressed="true">Off</button>
+        <button type="button" class="chip" data-mos="1x1" aria-pressed="false">Single</button>
         <button type="button" class="chip" data-mos="2x1" aria-pressed="false">2×1</button>
         <button type="button" class="chip" data-mos="1x2" aria-pressed="false">1×2</button>
         <button type="button" class="chip" data-mos="2x2" aria-pressed="false">2×2</button>
         <button type="button" class="chip" data-mos="3x3" aria-pressed="false">3×3</button>
       </div>
+
+      <div class="filter-chips" role="group" aria-label="Composition guide inside sensor">
+        <button type="button" class="chip" data-fguide="none" aria-pressed="false">No Guide</button>
+        <button type="button" class="chip" data-fguide="thirds" aria-pressed="true">Thirds</button>
+        <button type="button" class="chip" data-fguide="golden" aria-pressed="false">Golden</button>
+        <button type="button" class="chip" data-fguide="cross" aria-pressed="false">Cross</button>
+      </div>
+
       <div class="form-grid">
+        <label class="field">
+          <span>Rotation / PA (<output id="out-mos-rot" class="mono">0°</output>)</span>
+          <input type="range" id="mos-rot" min="-90" max="90" step="1" value="0">
+        </label>
         <label class="field">
           <span>Overlap (<output id="out-mos-overlap" class="mono">20%</output>)</span>
           <input type="range" id="mos-overlap" min="10" max="35" step="5" value="20">
         </label>
-        <label class="field">
-          <span>Rotation (<output id="out-mos-rot" class="mono">0°</output>)</span>
-          <input type="range" id="mos-rot" min="0" max="180" step="5" value="0">
-        </label>
       </div>
-      <div id="mosaic-summary" class="mono muted" style="font-size:0.78rem">Select a grid size to generate panel coordinates.</div>
+
+      <div class="frame-nudge-row">
+        <span class="mono muted" id="frame-off-lbl">Offset: 0′, 0′</span>
+        <div class="frame-nudge-btns">
+          <button type="button" class="btn btn-surface btn-sm" data-fnudge="0,0.4" aria-label="Offset North">N</button>
+          <button type="button" class="btn btn-surface btn-sm" data-fnudge="0,-0.4" aria-label="Offset South">S</button>
+          <button type="button" class="btn btn-surface btn-sm" data-fnudge="0.4,0" aria-label="Offset East">E</button>
+          <button type="button" class="btn btn-surface btn-sm" data-fnudge="-0.4,0" aria-label="Offset West">W</button>
+          <button type="button" class="btn btn-surface btn-sm" id="btn-frame-reset-off">Reset</button>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="btn-frame-zoom" class="btn btn-surface btn-grow">Zoom to Frame</button>
+        <button type="button" id="btn-frame-goto" class="btn btn-primary btn-grow">GoTo Frame</button>
+        <button type="button" id="btn-frame-shoot" class="btn btn-surface">Shoot</button>
+      </div>
+
+      <div id="mosaic-summary" class="mono muted" style="font-size:0.78rem">Turn on Single or Mosaic to frame on the star map.</div>
       <div id="mosaic-panels" class="search-list"></div>
     </div>
   </dialog>
@@ -232,7 +264,7 @@
       </div>
 
       <details class="nested" id="sky-update-details">
-        <summary>App Updates · <span id="sky-update-badge" class="mono">v2.3.0</span></summary>
+        <summary>App Updates · <span id="sky-update-badge" class="mono">v2.4.0</span></summary>
         <p id="sky-update-status" class="muted" style="margin:0.3rem 0 0.5rem;font-size:0.8rem">Sky UI, catalog &amp; feature updates apply live inside the app — no APK download needed.</p>
         <p id="sky-update-notes" class="muted" style="margin:0 0 0.5rem;font-size:0.75rem;white-space:pre-line" hidden></p>
         <label class="toggle-row" style="margin:0 0 0.45rem">

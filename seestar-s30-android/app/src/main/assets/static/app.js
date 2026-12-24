@@ -3,30 +3,40 @@
   "use strict";
 
   const CATALOG = [
-    { name: "Orion Nebula", code: "M42", type: "Nebula", ra: 5.5881, dec: -5.3911 },
-    { name: "Andromeda Galaxy", code: "M31", type: "Galaxy", ra: 0.7123, dec: 41.2692 },
-    { name: "Pleiades", code: "M45", type: "Cluster", ra: 3.7903, dec: 24.1050 },
-    { name: "Horsehead Nebula", code: "IC 434", type: "Nebula", ra: 5.6833, dec: -2.45 },
-    { name: "Rosette Nebula", code: "NGC 2237", type: "Nebula", ra: 6.5333, dec: 4.95 },
-    { name: "Flame Nebula", code: "NGC 2024", type: "Nebula", ra: 5.6986, dec: -1.85 },
-    { name: "California Nebula", code: "NGC 1499", type: "Nebula", ra: 4.0533, dec: 36.42 },
-    { name: "Heart Nebula", code: "IC 1805", type: "Nebula", ra: 2.5450, dec: 61.45 },
-    { name: "Soul Nebula", code: "IC 1848", type: "Nebula", ra: 2.8533, dec: 60.40 },
-    { name: "Crab Nebula", code: "M1", type: "Nebula", ra: 5.5756, dec: 22.0144 },
-    { name: "North America", code: "NGC 7000", type: "Nebula", ra: 20.9883, dec: 44.33 },
-    { name: "Lagoon Nebula", code: "M8", type: "Nebula", ra: 18.0603, dec: -24.3867 },
-    { name: "Eagle Nebula", code: "M16", type: "Nebula", ra: 18.3133, dec: -13.8067 },
-    { name: "Ring Nebula", code: "M57", type: "Nebula", ra: 18.8931, dec: 33.0292 },
-    { name: "Dumbbell Nebula", code: "M27", type: "Nebula", ra: 19.9933, dec: 22.7211 },
-    { name: "Helix Nebula", code: "NGC 7293", type: "Nebula", ra: 22.4940, dec: -20.837 },
-    { name: "Triangulum Galaxy", code: "M33", type: "Galaxy", ra: 1.5642, dec: 30.6602 },
-    { name: "Bode's Galaxy", code: "M81", type: "Galaxy", ra: 9.9259, dec: 69.0653 },
-    { name: "Cigar Galaxy", code: "M82", type: "Galaxy", ra: 9.9312, dec: 69.6797 },
-    { name: "Whirlpool Galaxy", code: "M51", type: "Galaxy", ra: 13.4979, dec: 47.1952 },
-    { name: "Pinwheel Galaxy", code: "M101", type: "Galaxy", ra: 14.0535, dec: 54.3488 },
-    { name: "Double Cluster", code: "NGC 869", type: "Cluster", ra: 2.3167, dec: 57.133 },
-    { name: "Hercules Cluster", code: "M13", type: "Cluster", ra: 16.6950, dec: 36.4603 },
-    { name: "Vega", code: "α Lyr", type: "Star", ra: 18.6156, dec: 38.7837 },
+    { name: "Orion Nebula", code: "M42", type: "Nebula", ra: 5.5881, dec: -5.3911, size: "85′×60′", maj: 85, min: 60, pa: 10 },
+    { name: "Andromeda Galaxy", code: "M31", type: "Galaxy", ra: 0.7123, dec: 41.2692, size: "178′×63′", maj: 178, min: 63, pa: 35 },
+    { name: "Pleiades", code: "M45", type: "Cluster", ra: 3.7903, dec: 24.1050, size: "110′", maj: 110, min: 110, pa: 0 },
+    { name: "Horsehead Nebula", code: "IC 434", type: "Nebula", ra: 5.6833, dec: -2.45, size: "60′×10′", maj: 60, min: 10, pa: 0 },
+    { name: "Rosette Nebula", code: "NGC 2237", type: "Nebula", ra: 6.5333, dec: 4.95, size: "80′×60′", maj: 80, min: 60, pa: 0 },
+    { name: "Flame Nebula", code: "NGC 2024", type: "Nebula", ra: 5.6986, dec: -1.85, size: "30′×30′", maj: 30, min: 30, pa: 0 },
+    { name: "California Nebula", code: "NGC 1499", type: "Nebula", ra: 4.0533, dec: 36.42, size: "145′×40′", maj: 145, min: 40, pa: -40 },
+    { name: "Heart Nebula", code: "IC 1805", type: "Nebula", ra: 2.5450, dec: 61.45, size: "150′×150′", maj: 150, min: 150, pa: 0 },
+    { name: "Soul Nebula", code: "IC 1848", type: "Nebula", ra: 2.8533, dec: 60.40, size: "150′×75′", maj: 150, min: 75, pa: 20 },
+    { name: "Crab Nebula", code: "M1", type: "Nebula", ra: 5.5756, dec: 22.0144, size: "6′×4′", maj: 6, min: 4, pa: -40 },
+    { name: "North America", code: "NGC 7000", type: "Nebula", ra: 20.9883, dec: 44.33, size: "120′×100′", maj: 120, min: 100, pa: 0 },
+    { name: "Pelican Nebula", code: "IC 5070", type: "Nebula", ra: 20.8467, dec: 44.36, size: "60′×50′", maj: 60, min: 50, pa: 0 },
+    { name: "Elephant's Trunk", code: "IC 1396", type: "Nebula", ra: 21.6517, dec: 57.50, size: "170′×140′", maj: 170, min: 140, pa: 0 },
+    { name: "Western Veil", code: "NGC 6960", type: "Nebula", ra: 20.7611, dec: 30.71, size: "70′×6′", maj: 70, min: 6, pa: 10 },
+    { name: "Eastern Veil", code: "NGC 6992", type: "Nebula", ra: 20.9400, dec: 31.72, size: "60′×8′", maj: 60, min: 8, pa: -25 },
+    { name: "Lagoon Nebula", code: "M8", type: "Nebula", ra: 18.0603, dec: -24.3867, size: "90′×40′", maj: 90, min: 40, pa: 10 },
+    { name: "Trifid Nebula", code: "M20", type: "Nebula", ra: 18.0433, dec: -23.03, size: "28′", maj: 28, min: 28, pa: 0 },
+    { name: "Eagle Nebula", code: "M16", type: "Nebula", ra: 18.3133, dec: -13.8067, size: "35′×28′", maj: 35, min: 28, pa: 0 },
+    { name: "Omega Nebula", code: "M17", type: "Nebula", ra: 18.3464, dec: -16.1717, size: "46′×37′", maj: 46, min: 37, pa: 0 },
+    { name: "Ring Nebula", code: "M57", type: "Nebula", ra: 18.8931, dec: 33.0292, size: "1.4′", maj: 1.4, min: 1.0, pa: 60 },
+    { name: "Dumbbell Nebula", code: "M27", type: "Nebula", ra: 19.9933, dec: 22.7211, size: "8′×6′", maj: 8, min: 6, pa: 35 },
+    { name: "Helix Nebula", code: "NGC 7293", type: "Nebula", ra: 22.4940, dec: -20.837, size: "25′", maj: 25, min: 25, pa: 0 },
+    { name: "Triangulum Galaxy", code: "M33", type: "Galaxy", ra: 1.5642, dec: 30.6602, size: "73′×45′", maj: 73, min: 45, pa: 23 },
+    { name: "Bode's Galaxy", code: "M81", type: "Galaxy", ra: 9.9259, dec: 69.0653, size: "27′×14′", maj: 27, min: 14, pa: -23 },
+    { name: "Cigar Galaxy", code: "M82", type: "Galaxy", ra: 9.9312, dec: 69.6797, size: "11′×4′", maj: 11, min: 4, pa: 65 },
+    { name: "Whirlpool Galaxy", code: "M51", type: "Galaxy", ra: 13.4979, dec: 47.1952, size: "11′×7′", maj: 11, min: 7, pa: -8 },
+    { name: "Pinwheel Galaxy", code: "M101", type: "Galaxy", ra: 14.0535, dec: 54.3488, size: "29′×27′", maj: 29, min: 27, pa: 0 },
+    { name: "Sombrero Galaxy", code: "M104", type: "Galaxy", ra: 12.6665, dec: -11.6231, size: "9′×4′", maj: 9, min: 4, pa: 90 },
+    { name: "Sculptor Galaxy", code: "NGC 253", type: "Galaxy", ra: 0.7925, dec: -25.288, size: "28′×7′", maj: 28, min: 7, pa: 52 },
+    { name: "Needle Galaxy", code: "NGC 4565", type: "Galaxy", ra: 12.6056, dec: 25.987, size: "16′×2′", maj: 16, min: 2, pa: -45 },
+    { name: "Double Cluster", code: "NGC 869", type: "Cluster", ra: 2.3167, dec: 57.133, size: "30′", maj: 30, min: 30, pa: 0 },
+    { name: "Hercules Cluster", code: "M13", type: "Cluster", ra: 16.6950, dec: 36.4603, size: "20′", maj: 20, min: 20, pa: 0 },
+    { name: "Beehive Cluster", code: "M44", type: "Cluster", ra: 8.6675, dec: 19.6667, size: "95′", maj: 95, min: 95, pa: 0 },
+    { name: "Vega", code: "α Lyr", type: "Star", ra: 18.6156, dec: 38.7837, size: "Point", maj: 0, min: 0, pa: 0 },
   ];
 
   const CAM_STATES = ["Ready", "Waiting", "Exposing", "Reading", "Saving", "Error"];
@@ -62,6 +72,10 @@
       // Fast JPEG Cloud-Watch
       fastLoop: false,
       fastRunning: false,
+      fastExp: id === 1 ? 0.1 : 0.2,
+      fastBin: 2,
+      fastMaxDim: id === 1 ? 480 : 640,
+      fastMode: "expose",
       fps: 0,
       lastFrameMs: 0,
       // Stretch & Metadata
@@ -79,12 +93,20 @@
     overlayMode: "off",
     mosaicGrid: "1x1",
     targetArcmin: 0,
+    targetMinArcmin: 0,
+    targetName: "",
+    targetCatalogPa: 0,
+    frameTab: "comp",
+    frameSensorCam: 0,
+    frameOffsetX: 0,
+    frameOffsetY: 0,
     framePaDeg: 0,
     frameOverlapPct: 15,
     tapFrameEnabled: false,
     frameMarker: null,
     cfgCam: 0,
     stackCam: 0,
+    lastFullStatusMs: 0,
     devices: { telescope: [], camera: [], focuser: [], filterwheel: [], switch: [] },
     active: { telescope: 0, camera: 0, focuser: 0, filterwheel: 0, switch: 0 },
     latestStatus: null,
@@ -208,6 +230,7 @@
     drawSkyChart(state.latestStatus?.telescope);
     drawPreviewCanvas(0);
     drawPreviewCanvas(1);
+    if (typeof drawFramingDialogCanvas === "function") drawFramingDialogCanvas();
     drawHistogram(state.cams[state.active.camera]?.stats?.histogram || []);
     drawAfCurve(state.af);
   }
@@ -397,56 +420,117 @@
     el.textContent = fps > 0 ? `${fps.toFixed(1)} fps · ${ms}ms` : `${ms}ms`;
   }
 
+  function updateFastDiag(id, resp, totalMs) {
+    const el = $(`fast-diag-${id}`);
+    if (!el || !resp) return;
+    const expMs = Number(resp.headers.get("X-Timing-Exp-Ms") || 0);
+    const dlMs = Number(resp.headers.get("X-Timing-Dl-Ms") || 0);
+    const encMs = Number(resp.headers.get("X-Timing-Enc-Ms") || 0);
+    const rawBytes = Number(resp.headers.get("X-Raw-Bytes") || 0);
+    const rawW = Number(resp.headers.get("X-Raw-W") || 0);
+    const rawH = Number(resp.headers.get("X-Raw-H") || 0);
+    const fastRo = resp.headers.get("X-Fast-Readout") === "1";
+    const parts = [];
+    if (expMs > 0) parts.push(`exp ${expMs}ms`);
+    if (dlMs > 0) parts.push(`dl ${dlMs}ms`);
+    if (encMs > 0) parts.push(`enc ${encMs}ms`);
+    if (rawW > 0 && rawH > 0) {
+      const mb = rawBytes > 0 ? ` (${(rawBytes / (1024 * 1024)).toFixed(1)} MB)` : "";
+      parts.push(`${rawW}×${rawH}${mb}`);
+    }
+    if (fastRo) parts.push("fastRO");
+    if (!parts.length) parts.push(`${totalMs}ms`);
+    el.textContent = parts.join(" · ");
+  }
+
   async function runFastLoop(id) {
     const cs = state.cams[id];
     if (cs.fastRunning) return;
     cs.fastRunning = true;
+    const strip = $(`fast-ctrl-strip-${id}`);
+    if (strip) strip.hidden = false;
     while (cs.fastLoop && state.attached) {
       const t0 = performance.now();
       try {
-        const exp = Math.min(2.0, Math.max(0.05, Number(cs.exp || 0.5)));
+        const exp = Math.min(2.0, Math.max(0.02, Number(cs.fastExp || 0.1)));
         const gain = Number(cs.gain || 140);
-        const bin = Number(cs.bin >= 2 ? cs.bin : 2);
+        const bin = Number(cs.fastBin || 2);
+        const maxDim = Number(cs.fastMaxDim || (id === 1 ? 480 : 640));
+        const doExpose = cs.fastMode !== "pull" ? "1" : "0";
         const qs = new URLSearchParams({
           cam: String(id),
-          expose: "1",
+          expose: doExpose,
           exp: String(exp),
           gain: String(gain),
           bin: String(bin),
-          maxDim: id === 1 ? "720" : "960",
-          quality: "76",
+          maxDim: String(maxDim),
+          quality: maxDim <= 480 ? "68" : "72",
         });
         const resp = await fetch(`/api/camera/fast.jpg?${qs.toString()}`, { cache: "no-store" });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const blob = await resp.blob();
-        const url = URL.createObjectURL(blob);
-        const img = new Image();
-        await new Promise((resolve, reject) => {
-          img.onload = resolve;
-          img.onerror = reject;
-          img.src = url;
-        });
-        cs.prevImageObj = cs.imageObj;
-        cs.imageObj = img;
+        let drawable = null;
+        if (typeof createImageBitmap === "function") {
+          try { drawable = await createImageBitmap(blob); } catch { drawable = null; }
+        }
+        if (drawable) {
+          const prevOld = cs.prevImageObj;
+          cs.prevImageObj = cs.imageObj;
+          cs.imageObj = drawable;
+          if (prevOld && prevOld !== cs.imageObj && typeof prevOld.close === "function") {
+            try { prevOld.close(); } catch {}
+          }
+        } else {
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = url;
+          });
+          cs.prevImageObj = cs.imageObj;
+          cs.imageObj = img;
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+        }
         cs.frameLoaded = true;
         const empty = $(`preview-empty-${id}`);
         if (empty) empty.hidden = true;
+        const ov = $(`preview-overlay-${id}`);
+        if (ov) ov.hidden = true;
         const dtMs = Math.max(1, Math.round(performance.now() - t0));
         cs.lastFrameMs = dtMs;
         cs.fps = 1000 / dtMs;
         updateFpsChip(id, cs.fps, dtMs);
+        updateFastDiag(id, resp, dtMs);
         const alertHdr = resp.headers.get("X-Cloud-Alert");
         const alertEl = $("cloud-alert-banner");
         if (alertEl && id === 1) alertEl.hidden = alertHdr !== "1";
         drawPreviewCanvas(id);
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
       } catch (e) {
         if (!cs.fastLoop) break;
-        await new Promise((r) => setTimeout(r, 450));
+        const diag = $(`fast-diag-${id}`);
+        if (diag) diag.textContent = `Retry: ${e.message || "stream error"}`;
+        await new Promise((r) => setTimeout(r, 380));
       }
     }
     cs.fastRunning = false;
-    if (!cs.fastLoop) updateFpsChip(id, 0, 0);
+    if (!cs.fastLoop) {
+      updateFpsChip(id, 0, 0);
+      if (strip) strip.hidden = true;
+    }
+  }
+
+  for (const sel of document.querySelectorAll("[data-fast-opt]")) {
+    sel.addEventListener("change", (e) => {
+      const id = Number(sel.dataset.cam);
+      const key = sel.dataset.fastOpt;
+      const cs = state.cams[id];
+      if (!cs) return;
+      if (key === "exp") cs.fastExp = Number(e.target.value || 0.1);
+      else if (key === "bin") cs.fastBin = Number(e.target.value || 2);
+      else if (key === "maxDim") cs.fastMaxDim = Number(e.target.value || 640);
+      else if (key === "mode") cs.fastMode = e.target.value === "pull" ? "pull" : "expose";
+    });
   }
 
   for (const b of document.querySelectorAll("[data-fast-cam]")) {
@@ -454,17 +538,25 @@
       const id = Number(b.dataset.fastCam);
       const cs = state.cams[id];
       cs.fastLoop = !cs.fastLoop;
+      const strip = $(`fast-ctrl-strip-${id}`);
       if (cs.fastLoop) {
         if (!state.attached) { cs.fastLoop = false; $("connect-dialog").showModal(); return; }
         cs.loop = false;
-        cs.bin = cs.bin >= 2 ? cs.bin : 2;
-        if (cs.exp > 1.0) cs.exp = 0.5;
+        const expEl = $(`fast-exp-${id}`), binEl = $(`fast-bin-${id}`), resEl = $(`fast-res-${id}`), modeEl = $(`fast-mode-${id}`);
+        if (expEl) cs.fastExp = Number(expEl.value || cs.fastExp);
+        if (binEl) cs.fastBin = Number(binEl.value || cs.fastBin);
+        if (resEl) cs.fastMaxDim = Number(resEl.value || cs.fastMaxDim);
+        if (modeEl) cs.fastMode = modeEl.value === "pull" ? "pull" : "expose";
         b.setAttribute("aria-pressed", "true");
+        if (strip) strip.hidden = false;
+        const ov = $(`preview-overlay-${id}`);
+        if (ov) ov.hidden = true;
         syncCamStripLabels(id);
-        showToast(`⚡ Fast JPEG ${id === 1 ? "Cloud Watch" : "Live"} (${fmtExp(cs.exp)} · Bin ${cs.bin}×${cs.bin})`);
+        showToast(`⚡ Fast ${id === 1 ? "Cloud Watch" : "Live"} (${cs.fastMode === "pull" ? "Pull Only" : `${cs.fastExp}s`} · ${cs.fastBin}×${cs.fastBin} · ${cs.fastMaxDim}p)`);
         runFastLoop(id);
       } else {
         b.setAttribute("aria-pressed", "false");
+        if (strip) strip.hidden = true;
         updateFpsChip(id, 0, 0);
         showToast(`Fast ${id === 1 ? "Wide" : "Tele"} stream stopped.`);
       }
@@ -619,6 +711,303 @@
   });
 
   // ---- Framing Assistant ----
+  function sensorFovArcmin(camId) {
+    return Number(camId) === 1 ? { w: 63 * 60, h: 35 * 60, label: "63°×35°" } : { w: 276, h: 156, label: "276′×156′" };
+  }
+
+  function computeFovFit(maj, min, camId = 0, paDeg = 0) {
+    if (!maj || maj <= 0) return { text: "Pick a target or enter size to check S30 Pro FOV fit.", badge: sensorFovArcmin(camId).label, cls: "" };
+    const m = Math.max(maj, min || maj);
+    const n = Math.min(maj, min || maj);
+    const fov = sensorFovArcmin(camId);
+    const rad = (paDeg * Math.PI) / 180;
+    const effW = Math.abs(m * Math.cos(rad)) + Math.abs(n * Math.sin(rad));
+    const effH = Math.abs(m * Math.sin(rad)) + Math.abs(n * Math.cos(rad));
+    const fillW = Math.round((effW / fov.w) * 100);
+    const fillH = Math.round((effH / fov.h) * 100);
+    const peakFill = Math.max(fillW, fillH);
+    if (camId === 1) {
+      return { text: `${m}′×${n}′ spans ${peakFill}% of Wide-Angle (63°×35°).`, badge: `${peakFill}% FOV`, cls: peakFill >= 8 && peakFill <= 85 ? "is-good" : "" };
+    }
+    if (effW > fov.w * 1.05 || effH > fov.h * 1.05) {
+      const cols = Math.max(1, Math.ceil(effW / (fov.w * 0.85)));
+      const rows = Math.max(1, Math.ceil(effH / (fov.h * 0.85)));
+      return { text: `Exceeds single Tele frame (${peakFill}%). Rotate PA or try ${cols}×${rows} mosaic.`, badge: `Try ${cols}×${rows}`, cls: "is-tight" };
+    }
+    if (peakFill < 8) {
+      return { text: `Small target (${m}′×${n}′, ${peakFill}% of Tele FOV). Center well & plan crop.`, badge: `${peakFill}% (Small)`, cls: "" };
+    }
+    if (peakFill > 80) {
+      return { text: `Tight single frame (${peakFill}% fill). Fine-tune offset & PA!`, badge: `${peakFill}% Tight`, cls: "is-tight" };
+    }
+    return { text: `Great single-frame fit! Uses ${fillW}% width × ${fillH}% height.`, badge: `${peakFill}% Fit`, cls: "is-good" };
+  }
+
+  function populateFrameTargetSelect() {
+    const sel = $("frame-target-size");
+    if (!sel || sel.options.length > 1) return;
+    for (const it of CATALOG) {
+      if (!it.maj || it.maj <= 0) continue;
+      const opt = document.createElement("option");
+      opt.value = `${it.code}`;
+      opt.textContent = `${it.code} ${it.name} (${it.size})`;
+      sel.appendChild(opt);
+    }
+  }
+
+  function updateMosaicSummary() {
+    const el = $("frame-mosaic-summary");
+    if (!el) return;
+    const [cols, rows] = (state.mosaicGrid || "1x1").split("x").map(Number);
+    const ov = Math.max(0.05, Math.min(0.4, (state.frameOverlapPct || 15) / 100));
+    const fovW = 4.6, fovH = 2.6;
+    const totW = (fovW + (cols - 1) * fovW * (1 - ov)).toFixed(1);
+    const totH = (fovH + (rows - 1) * fovH * (1 - ov)).toFixed(1);
+    el.textContent = cols * rows === 1
+      ? `Single frame: 4.6° × 2.6° (276′ × 156′)`
+      : `${cols * rows} panels (${cols}×${rows}, ${state.frameOverlapPct}% overlap) · Total ~${totW}° × ${totH}°`;
+  }
+
+  function updateFramingReadouts() {
+    const fit = computeFovFit(state.targetArcmin, state.targetMinArcmin, state.frameSensorCam, state.framePaDeg);
+    const bar = $("frame-fit-bar");
+    const txt = $("frame-fit-text");
+    const badge = $("frame-fit-badge");
+    if (bar) {
+      bar.classList.toggle("is-good", fit.cls === "is-good");
+      bar.classList.toggle("is-tight", fit.cls === "is-tight");
+    }
+    if (txt) txt.textContent = state.targetName ? `${state.targetName}: ${fit.text}` : fit.text;
+    if (badge) badge.textContent = fit.badge;
+    const offEl = $("frame-offset-readout");
+    if (offEl) {
+      if (Math.abs(state.frameOffsetX) < 0.2 && Math.abs(state.frameOffsetY) < 0.2) {
+        offEl.textContent = "Offset: centered (ΔAz 0.0′, ΔAlt 0.0′)";
+      } else {
+        offEl.textContent = `Offset: ΔAz ${state.frameOffsetX >= 0 ? "+" : ""}${state.frameOffsetX.toFixed(1)}′, ΔAlt ${state.frameOffsetY >= 0 ? "+" : ""}${state.frameOffsetY.toFixed(1)}′`;
+      }
+    }
+    const majEl = $("frame-maj"), minEl = $("frame-min");
+    if (majEl && document.activeElement !== majEl) majEl.value = String(state.targetArcmin || 0);
+    if (minEl && document.activeElement !== minEl) minEl.value = String(state.targetMinArcmin || 0);
+    updateMosaicSummary();
+  }
+
+  function drawFramingDialogCanvas() {
+    const cv = $("frame-preview-canvas");
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    const w = cv.width, h = cv.height;
+    const cx = w / 2, cy = h / 2;
+    const camId = state.frameSensorCam;
+    const fov = sensorFovArcmin(camId);
+    const night = isNightVision();
+    const cs = state.cams[camId];
+    const srcImg = cs?.showPrev && cs?.prevImageObj ? cs.prevImageObj : cs?.imageObj;
+
+    ctx.clearRect(0, 0, w, h);
+    if (srcImg) {
+      ctx.save();
+      ctx.filter = night ? "grayscale(100%) sepia(100%) hue-rotate(-50deg) saturate(420%) brightness(0.7)" : "brightness(0.85)";
+      ctx.drawImage(srcImg, 0, 0, w, h);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = night ? "#120303" : "#070c16";
+      ctx.fillRect(0, 0, w, h);
+      // Subtle starfield reference grid when no frame is loaded yet
+      ctx.strokeStyle = night ? "rgba(255,80,80,0.1)" : "rgba(148,163,184,0.12)";
+      ctx.lineWidth = 1;
+      for (let i = 1; i < 6; i++) {
+        ctx.beginPath(); ctx.moveTo((w * i) / 6, 0); ctx.lineTo((w * i) / 6, h); ctx.stroke();
+        if (i < 4) { ctx.beginPath(); ctx.moveTo(0, (h * i) / 4); ctx.lineTo(w, (h * i) / 4); ctx.stroke(); }
+      }
+    }
+
+    // Compass ticks
+    ctx.save();
+    ctx.fillStyle = night ? "rgba(255,140,140,0.75)" : "rgba(148,163,184,0.78)";
+    ctx.font = "700 11px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("N", cx, 14);
+    ctx.fillText("S", cx, h - 6);
+    ctx.textAlign = "left";
+    ctx.fillText("E", 7, cy + 4);
+    ctx.textAlign = "right";
+    ctx.fillText("W", w - 7, cy + 4);
+    ctx.restore();
+
+    const mode = state.overlayMode;
+    const paRad = ((state.framePaDeg || 0) * Math.PI) / 180;
+    const pxPerMinX = w / fov.w;
+    const pxPerMinY = h / fov.h;
+
+    // Composition guides inside the preview canvas
+    ctx.save();
+    if (mode === "thirds" || mode === "all" || mode === "off") {
+      ctx.strokeStyle = night ? "rgba(255,90,90,0.28)" : "rgba(148,163,184,0.28)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(w / 3, 0); ctx.lineTo(w / 3, h);
+      ctx.moveTo((2 * w) / 3, 0); ctx.lineTo((2 * w) / 3, h);
+      ctx.moveTo(0, h / 3); ctx.lineTo(w, h / 3);
+      ctx.moveTo(0, (2 * h) / 3); ctx.lineTo(w, (2 * h) / 3);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (mode === "golden") {
+      const g1 = 0.382, g2 = 0.618;
+      ctx.strokeStyle = night ? "rgba(255,140,80,0.5)" : "rgba(250,204,21,0.5)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(w * g1, 0); ctx.lineTo(w * g1, h);
+      ctx.moveTo(w * g2, 0); ctx.lineTo(w * g2, h);
+      ctx.moveTo(0, h * g1); ctx.lineTo(w, h * g1);
+      ctx.moveTo(0, h * g2); ctx.lineTo(w, h * g2);
+      ctx.stroke();
+    }
+    // Center crosshair always faintly visible
+    ctx.strokeStyle = night ? "rgba(255,95,95,0.55)" : "rgba(56,189,248,0.55)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 18, cy); ctx.lineTo(cx - 5, cy);
+    ctx.moveTo(cx + 5, cy); ctx.lineTo(cx + 18, cy);
+    ctx.moveTo(cx, cy - 18); ctx.lineTo(cx, cy - 5);
+    ctx.moveTo(cx, cy + 5); ctx.lineTo(cx, cy + 18);
+    ctx.stroke();
+
+    // If Wide sensor preview, draw Telephoto box inside
+    if (camId === 1) {
+      const bw = w * (4.6 / 63), bh = h * (2.6 / 35);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(paRad);
+      ctx.strokeStyle = night ? "#ff6868" : "#facc15";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-bw / 2, -bh / 2, bw, bh);
+      ctx.fillStyle = night ? "#ff8888" : "#facc15";
+      ctx.font = "700 10px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("TELE 4.6°×2.6°", 0, -bh / 2 - 6);
+      ctx.restore();
+    }
+
+    // Mosaic grid overlay inside preview canvas when mosaic > 1x1
+    const [cols, rows] = (state.mosaicGrid || "1x1").split("x").map(Number);
+    if (cols * rows > 1) {
+      const ov = Math.max(0.05, Math.min(0.4, (state.frameOverlapPct || 15) / 100));
+      const cellW = camId === 1 ? w * (4.6 / 63) : (w * 0.72) / Math.max(1, cols - (cols - 1) * ov);
+      const cellH = camId === 1 ? h * (2.6 / 35) : (h * 0.72) / Math.max(1, rows - (rows - 1) * ov);
+      const stepX = cellW * (1 - ov);
+      const stepY = cellH * (1 - ov);
+      const totW = cellW + (cols - 1) * stepX;
+      const totH = cellH + (rows - 1) * stepY;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(paRad);
+      ctx.strokeStyle = night ? "rgba(255,110,110,0.88)" : "rgba(56,189,248,0.88)";
+      ctx.fillStyle = night ? "rgba(255,90,90,0.12)" : "rgba(56,189,248,0.12)";
+      ctx.lineWidth = 1.5;
+      ctx.font = "700 11px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      let idx = 1;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = -totW / 2 + c * stepX;
+          const y = -totH / 2 + r * stepY;
+          ctx.fillRect(x, y, cellW, cellH);
+          ctx.strokeRect(x, y, cellW, cellH);
+          ctx.fillStyle = night ? "#ff9999" : "#e0f2fe";
+          ctx.fillText(`P${idx++}`, x + cellW / 2, y + cellH / 2);
+          ctx.fillStyle = night ? "rgba(255,90,90,0.12)" : "rgba(56,189,248,0.12)";
+        }
+      }
+      ctx.restore();
+    }
+
+    // True-scale draggable elliptical target footprint!
+    if (state.targetArcmin > 0) {
+      const maj = state.targetArcmin;
+      const min = state.targetMinArcmin > 0 ? state.targetMinArcmin : maj;
+      const tx = cx + state.frameOffsetX * pxPerMinX;
+      const ty = cy - state.frameOffsetY * pxPerMinY;
+      const rx = Math.max(6, (maj * 0.5) * pxPerMinX);
+      const ry = Math.max(4, (min * 0.5) * pxPerMinY);
+      ctx.save();
+      if (Math.abs(tx - cx) > 3 || Math.abs(ty - cy) > 3) {
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = night ? "rgba(255,140,120,0.65)" : "rgba(250,204,21,0.7)";
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.translate(tx, ty);
+      ctx.rotate(paRad);
+      ctx.fillStyle = night ? "rgba(255,80,80,0.18)" : "rgba(52,211,153,0.18)";
+      ctx.strokeStyle = night ? "#ff8080" : "#34d399";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Major/minor axis hairline
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(-rx, 0); ctx.lineTo(rx, 0); ctx.moveTo(0, -ry); ctx.lineTo(0, ry); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = night ? "#ffaaaa" : "#a7f3d0";
+      ctx.font = "700 11px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      const lbl = `${state.targetName ? `${state.targetName} ` : ""}${maj}′${min !== maj ? `×${min}′` : ""}`;
+      ctx.fillText(lbl, 0, -ry - 7);
+      ctx.restore();
+    }
+
+    // Outer frame border readout
+    ctx.strokeStyle = night ? "rgba(255,95,95,0.5)" : "rgba(56,189,248,0.5)";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(1, 1, w - 2, h - 2);
+    ctx.fillStyle = night ? "#ff9999" : "#bae6fd";
+    ctx.font = "700 10px ui-monospace, monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(`${camId === 1 ? "WIDE 63°×35°" : "TELE 276′×156′"} · PA ${state.framePaDeg}°`, w - 8, 15);
+    ctx.restore();
+  }
+
+  function setFrameTab(tab) {
+    state.frameTab = tab === "mosaic" ? "mosaic" : "comp";
+    $("btn-frame-tab-comp")?.setAttribute("aria-pressed", String(state.frameTab === "comp"));
+    $("btn-frame-tab-mosaic")?.setAttribute("aria-pressed", String(state.frameTab === "mosaic"));
+    if ($("frame-panel-comp")) $("frame-panel-comp").hidden = state.frameTab !== "comp";
+    if ($("frame-panel-mosaic")) $("frame-panel-mosaic").hidden = state.frameTab !== "mosaic";
+    drawFramingDialogCanvas();
+  }
+
+  function loadTargetIntoFraming(item, openDialog = false) {
+    populateFrameTargetSelect();
+    state.targetName = item.code || item.name || "";
+    state.targetArcmin = Number(item.maj || 0);
+    state.targetMinArcmin = Number(item.min || item.maj || 0);
+    state.targetCatalogPa = Number(item.pa || 0);
+    state.framePaDeg = state.targetCatalogPa;
+    state.frameOffsetX = 0;
+    state.frameOffsetY = 0;
+    if ($("frame-target-size")) $("frame-target-size").value = item.code || "0";
+    if ($("frame-pa")) $("frame-pa").value = String(state.framePaDeg);
+    if ($("out-frame-pa")) $("out-frame-pa").textContent = `${state.framePaDeg}°`;
+    if (state.overlayMode === "off") {
+      state.overlayMode = "thirds";
+      for (const b of document.querySelectorAll("[data-overlay-mode]")) b.setAttribute("aria-pressed", String(b.dataset.overlayMode === "thirds"));
+    }
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1);
+    if (openDialog) {
+      refreshFrameClearance();
+      $("framing-dialog").showModal();
+    }
+    drawFramingDialogCanvas();
+  }
+
   function refreshFrameClearance() {
     const tel = state.latestStatus?.telescope;
     const el = $("frame-pointing");
@@ -628,9 +1017,15 @@
     const label = alt >= 30 ? "Good" : alt >= 15 ? "Fair" : "Low ⚠";
     el.textContent = `${alt.toFixed(0)}° (${label})`;
   }
+
+  $("btn-frame-tab-comp")?.addEventListener("click", () => setFrameTab("comp"));
+  $("btn-frame-tab-mosaic")?.addEventListener("click", () => setFrameTab("mosaic"));
   $("btn-quick-frame").addEventListener("click", () => {
+    populateFrameTargetSelect();
     refreshFrameClearance();
+    updateFramingReadouts();
     $("framing-dialog").showModal();
+    drawFramingDialogCanvas();
   });
   $("btn-dlg-toggle-stretch").addEventListener("click", () => {
     $("framing-dialog").close();
@@ -639,12 +1034,38 @@
   });
   $("btn-frame-sky").addEventListener("click", () => { $("framing-dialog").close(); launchSkyApp(); });
 
+  // Drag target inside Framing Assistant preview canvas to compose off-center
+  let frameDrag = false;
+  let frameDragStart = null;
+  const fpc = $("frame-preview-canvas");
+  if (fpc) {
+    fpc.addEventListener("pointerdown", (ev) => {
+      frameDrag = true;
+      frameDragStart = { x: ev.clientX, y: ev.clientY, ox: state.frameOffsetX, oy: state.frameOffsetY };
+      try { fpc.setPointerCapture(ev.pointerId); } catch {}
+    });
+    fpc.addEventListener("pointermove", (ev) => {
+      if (!frameDrag || !frameDragStart) return;
+      const r = fpc.getBoundingClientRect();
+      const fov = sensorFovArcmin(state.frameSensorCam);
+      const dxMin = ((ev.clientX - frameDragStart.x) / r.width) * fov.w;
+      const dyMin = -((ev.clientY - frameDragStart.y) / r.height) * fov.h;
+      state.frameOffsetX = Math.max(-fov.w * 0.45, Math.min(fov.w * 0.45, frameDragStart.ox + dxMin));
+      state.frameOffsetY = Math.max(-fov.h * 0.45, Math.min(fov.h * 0.45, frameDragStart.oy + dyMin));
+      updateFramingReadouts();
+      drawFramingDialogCanvas();
+      drawPreviewCanvas(0); drawPreviewCanvas(1);
+    });
+    const endDrag = () => { frameDrag = false; frameDragStart = null; };
+    fpc.addEventListener("pointerup", endDrag);
+    fpc.addEventListener("pointercancel", endDrag);
+  }
+
   for (const btn of document.querySelectorAll("[data-overlay-mode]")) {
     btn.addEventListener("click", () => {
       state.overlayMode = btn.dataset.overlayMode;
       for (const b of document.querySelectorAll("[data-overlay-mode]")) b.setAttribute("aria-pressed", String(b === btn));
-      drawPreviewCanvas(0);
-      drawPreviewCanvas(1);
+      drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
     });
   }
   $("frame-mosaic-grid")?.addEventListener("change", (e) => {
@@ -653,21 +1074,67 @@
       state.overlayMode = "mosaic";
       for (const b of document.querySelectorAll("[data-overlay-mode]")) b.setAttribute("aria-pressed", String(b.dataset.overlayMode === "mosaic"));
     }
-    drawPreviewCanvas(0); drawPreviewCanvas(1);
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
+  });
+  $("frame-sensor-cam")?.addEventListener("change", (e) => {
+    state.frameSensorCam = Number(e.target.value) === 1 ? 1 : 0;
+    updateFramingReadouts();
+    drawFramingDialogCanvas();
   });
   $("frame-target-size")?.addEventListener("change", (e) => {
-    state.targetArcmin = Number(e.target.value || 0);
-    drawPreviewCanvas(0); drawPreviewCanvas(1);
+    const val = e.target.value;
+    if (val === "0") {
+      state.targetName = ""; state.targetArcmin = 0; state.targetMinArcmin = 0; state.targetCatalogPa = 0;
+    } else {
+      const hit = CATALOG.find((it) => it.code === val);
+      if (hit) {
+        state.targetName = hit.code;
+        state.targetArcmin = hit.maj;
+        state.targetMinArcmin = hit.min || hit.maj;
+        state.targetCatalogPa = hit.pa || 0;
+        state.framePaDeg = state.targetCatalogPa;
+        if ($("frame-pa")) $("frame-pa").value = String(state.framePaDeg);
+        if ($("out-frame-pa")) $("out-frame-pa").textContent = `${state.framePaDeg}°`;
+      }
+    }
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
+  });
+  $("frame-maj")?.addEventListener("input", (e) => {
+    state.targetArcmin = Math.max(0, Number(e.target.value || 0));
+    if (state.targetMinArcmin <= 0 || state.targetMinArcmin > state.targetArcmin) state.targetMinArcmin = state.targetArcmin;
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
+  });
+  $("frame-min")?.addEventListener("input", (e) => {
+    state.targetMinArcmin = Math.max(0, Number(e.target.value || 0));
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
+  });
+  $("btn-frame-auto-pa")?.addEventListener("click", () => {
+    state.framePaDeg = state.targetCatalogPa || 0;
+    if ($("frame-pa")) $("frame-pa").value = String(state.framePaDeg);
+    if ($("out-frame-pa")) $("out-frame-pa").textContent = `${state.framePaDeg}°`;
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
+  });
+  $("btn-frame-reset-offset")?.addEventListener("click", () => {
+    state.frameOffsetX = 0; state.frameOffsetY = 0;
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
   });
   $("frame-pa")?.addEventListener("input", (e) => {
     state.framePaDeg = Number(e.target.value || 0);
     $("out-frame-pa").textContent = `${state.framePaDeg}°`;
-    drawPreviewCanvas(0); drawPreviewCanvas(1);
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
   });
   $("frame-overlap")?.addEventListener("input", (e) => {
     state.frameOverlapPct = Number(e.target.value || 15);
     $("out-frame-overlap").textContent = `${state.frameOverlapPct}%`;
-    drawPreviewCanvas(0); drawPreviewCanvas(1);
+    updateFramingReadouts();
+    drawPreviewCanvas(0); drawPreviewCanvas(1); drawFramingDialogCanvas();
   });
   $("opt-tap-frame")?.addEventListener("change", (e) => {
     state.tapFrameEnabled = !!e.target.checked;
@@ -976,20 +1443,37 @@
         ctx.restore();
       }
       if (targetMin > 0) {
+        const maj = targetMin;
+        const min = state.targetMinArcmin > 0 ? state.targetMinArcmin : maj;
         const fovMinW = id === 1 ? 63 * 60 : 4.6 * 60;
-        const rx = Math.max(8, (targetMin / fovMinW) * w * 0.5);
+        const fovMinH = id === 1 ? 35 * 60 : 2.6 * 60;
+        const tx = cx + (state.frameOffsetX / fovMinW) * w;
+        const ty = cy - (state.frameOffsetY / fovMinH) * h;
+        const rx = Math.max(7, (maj * 0.5 / fovMinW) * w);
+        const ry = Math.max(4, (min * 0.5 / fovMinH) * h);
         ctx.save();
+        if (Math.abs(tx - cx) > 3 || Math.abs(ty - cy) > 3) {
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = night ? "rgba(255,140,120,0.65)" : "rgba(250,204,21,0.65)";
+          ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.translate(tx, ty);
+        ctx.rotate(paRad);
         ctx.setLineDash([7, 5]);
-        ctx.strokeStyle = night ? "rgba(255,140,120,0.8)" : "rgba(52,211,153,0.85)";
+        ctx.fillStyle = night ? "rgba(255,80,80,0.10)" : "rgba(52,211,153,0.10)";
+        ctx.strokeStyle = night ? "rgba(255,140,120,0.85)" : "rgba(52,211,153,0.88)";
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(cx, cy, rx, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = night ? "#ff9999" : "#6ee7b7";
         ctx.font = "700 12px ui-monospace, monospace";
         ctx.textAlign = "center";
-        ctx.fillText(`${targetMin}′ target`, cx, cy + rx + 14);
+        const tLbl = `${state.targetName ? `${state.targetName} ` : ""}${maj}′${min !== maj ? `×${min}′` : ""}`;
+        ctx.fillText(tLbl, 0, ry + 14);
         ctx.restore();
       }
       if (state.frameMarker && state.frameMarker.cam === id) {
@@ -1303,7 +1787,7 @@
     let items = CATALOG.map((it) => ({ ...it, alt: computeTargetAltDeg(it.ra, it.dec) })).filter((it) => {
       if (targetCat === "up" && it.alt < 15) return false;
       if (targetCat !== "all" && targetCat !== "up" && it.type !== targetCat) return false;
-      if (q && !`${it.name} ${it.code} ${it.type}`.toLowerCase().includes(q)) return false;
+      if (q && !`${it.name} ${it.code} ${it.type} ${it.size || ""}`.toLowerCase().includes(q)) return false;
       return true;
     });
     if (targetCat === "up") items.sort((a, b) => b.alt - a.alt);
@@ -1311,16 +1795,32 @@
     wrap.innerHTML = "";
     if (!items.length) { wrap.innerHTML = '<p class="muted" style="margin:0">No matching targets above 15°.</p>'; return; }
     for (const item of items) {
-      const btn = document.createElement("button");
-      btn.type = "button"; btn.className = "target-card";
+      const card = document.createElement("div");
+      card.className = "target-card-wrap";
       const cls = item.alt >= 25 ? "" : item.alt >= 0 ? " is-low" : " is-down";
-      btn.innerHTML = `<div class="target-btn-top"><strong>${escapeHtml(item.name)}</strong><span class="target-alt mono${cls}">${item.alt >= 0 ? `${Math.round(item.alt)}°` : "Low"}</span></div><span>${escapeHtml(item.code)} · ${escapeHtml(item.type)}</span>`;
-      btn.addEventListener("click", () => {
+      const fit = item.maj > 0 ? computeFovFit(item.maj, item.min || item.maj, 0, item.pa || 0) : null;
+      const sizeHtml = item.size ? `<span class="target-size-pill">${escapeHtml(item.size)}</span>` : "";
+      const fitHtml = fit ? `<span class="muted mono" style="font-size:0.65rem;white-space:nowrap">${escapeHtml(fit.badge)}</span>` : "";
+      card.innerHTML = `
+        <div class="target-btn-top"><strong>${escapeHtml(item.name)}</strong><span class="target-alt mono${cls}">${item.alt >= 0 ? `${Math.round(item.alt)}°` : "Low"}</span></div>
+        <div class="target-meta-line"><span>${escapeHtml(item.code)} · ${escapeHtml(item.type)}</span>${sizeHtml}</div>
+        <div class="target-meta-line" style="margin-top:0.04rem">${fitHtml}<span></span></div>
+        <div class="target-actions-row">
+          <button type="button" class="btn btn-primary btn-sm btn-grow" data-tgoto>GoTo</button>
+          ${item.maj > 0 ? '<button type="button" class="btn btn-surface btn-sm" data-tframe>Frame</button>' : ""}
+        </div>`;
+      card.querySelector("[data-tgoto]").addEventListener("click", () => {
         $("goto-ra").value = item.ra.toFixed(3); $("goto-dec").value = item.dec.toFixed(3);
         if (item.alt < 15) showToast(`${item.name} is low (${Math.round(item.alt)}°).`, true);
+        if (item.maj > 0) loadTargetIntoFraming(item, false);
         sendGoTo(item.ra, item.dec, item.name);
       });
-      wrap.appendChild(btn);
+      const fb = card.querySelector("[data-tframe]");
+      if (fb) fb.addEventListener("click", () => {
+        $("goto-ra").value = item.ra.toFixed(3); $("goto-dec").value = item.dec.toFixed(3);
+        loadTargetIntoFraming(item, true);
+      });
+      wrap.appendChild(card);
     }
   }
   $("catalog-search").addEventListener("input", (e) => renderCatalog(e.target.value));
@@ -1653,6 +2153,8 @@
       for (const id of [0, 1]) {
         const fb = $(`btn-fast-${id}`);
         if (fb) fb.setAttribute("aria-pressed", "false");
+        const st = $(`fast-ctrl-strip-${id}`);
+        if (st) st.hidden = true;
         updateFpsChip(id, 0, 0);
       }
       state.seq.active = false; renderSeqBanner();
@@ -1679,7 +2181,10 @@
     state.polling = true;
     let nextDelay = 900;
     try {
-      const snap = await apiGet("/api/status");
+      const anyFast = Boolean(state.cams[0].fastLoop || state.cams[1].fastLoop);
+      const useLite = anyFast && (Date.now() - state.lastFullStatusMs < 5000);
+      const snap = await apiGet(useLite ? "/api/status?lite=1" : "/api/status");
+      if (!useLite) state.lastFullStatusMs = Date.now();
       state.latestStatus = snap;
       if (!snap.attached) {
         $("mount-state-pill").textContent = "Offline";
@@ -1747,10 +2252,12 @@
         if (exposing) anyExposing = true;
         if (cs.busy) anyBusy = true;
 
-        pill.textContent = pulling ? "Pulling…" : exposing ? `Exp ${cs.pct}%` : (cs.loop ? "Loop" : (CAM_STATES[cInfo.cameraState] || "Ready"));
-        ov.hidden = !(exposing || pulling);
-        if (pulling) { prog.removeAttribute("value"); ovTxt.textContent = "Saving…"; }
-        else if (exposing) { prog.value = cs.pct; ovTxt.textContent = `Exposing ${cs.pct}%`; }
+        pill.textContent = cs.fastLoop ? "Fast" : pulling ? "Pulling…" : exposing ? `Exp ${cs.pct}%` : (cs.loop ? "Loop" : (CAM_STATES[cInfo.cameraState] || "Ready"));
+        ov.hidden = cs.fastLoop || !(exposing || pulling);
+        if (!cs.fastLoop) {
+          if (pulling) { prog.removeAttribute("value"); ovTxt.textContent = "Pulling…"; }
+          else if (exposing) { prog.value = cs.pct; ovTxt.textContent = `Exposing ${cs.pct}%`; }
+        }
         if (cInfo.cameraXSize && cInfo.cameraYSize) $(`cam-sub-${id}`).textContent = `${cInfo.cameraXSize}×${cInfo.cameraYSize}`;
 
         if (cInfo.lastPullError && cInfo.lastPullError !== cs.lastErrorShown) {

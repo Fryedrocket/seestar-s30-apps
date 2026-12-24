@@ -629,6 +629,50 @@ dialog::backdrop { background: rgb(0 2 8 / 0.72); }
   color: var(--muted);
   border: 1px solid var(--line);
 }
+.frame-fit-box {
+  padding: 0.45rem 0.65rem;
+  border-radius: 10px;
+  background: var(--input);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+.frame-fit-box.is-good {
+  border-color: color-mix(in srgb, var(--ok, #22c55e) 55%, transparent);
+}
+.frame-fit-box.is-tight {
+  border-color: color-mix(in srgb, var(--warn, #f59e0b) 55%, transparent);
+}
+.frame-nudge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+}
+.frame-nudge-btns {
+  display: flex;
+  gap: 0.25rem;
+}
+.search-right-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.14rem;
+  flex-shrink: 0;
+}
+.search-size-pill {
+  font-family: ui-monospace, monospace;
+  font-size: 0.62rem;
+  padding: 0.04rem 0.3rem;
+  border-radius: 5px;
+  background: var(--surface-solid, #111827);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 
 
 
