@@ -1388,38 +1388,73 @@
     return `${n} B`;
   }
 
+  function skyAutoOtaEnabled() {
+    try { return localStorage.getItem("s30pro-sky-auto-ota") !== "0"; } catch { return true; }
+  }
+
   function applySkyUpdateResult(res, silent = false) {
     const badge = $("sky-update-badge");
     const status = $("sky-update-status");
     const notes = $("sky-update-notes");
     const btnCheck = $("btn-sky-update-check");
+    const btnOta = $("btn-sky-update-ota");
     const btnInstall = $("btn-sky-update-install");
+    const btnReset = $("btn-sky-reset-ota");
     if (btnCheck) btnCheck.disabled = false;
     if (!res) return;
 
-    if (res.currentVersion && badge && !res.updateAvailable) {
-      badge.textContent = `v${res.currentVersion}`;
+    if (btnReset) btnReset.hidden = !res.otaActive;
+    const shownVer = res.activeOtaVersion || res.currentVersion;
+    if (shownVer && badge && !res.otaAvailable && !res.updateAvailable) {
+      badge.textContent = res.otaActive ? `v${shownVer} (OTA)` : `v${shownVer}`;
     }
-    if (res.updateAvailable) {
-      if (badge) badge.textContent = `v${res.latestVersion} NEW`;
+
+    if (res.otaAvailable) {
+      if (badge) badge.textContent = `UI v${res.otaLatestVersion}`;
+      const sizeStr = res.otaSizeBytes ? ` (${fmtBytes(res.otaSizeBytes)})` : "";
+      if (status) status.textContent = `Live update v${res.otaLatestVersion} ready${sizeStr} — NO APK download needed.`;
+      if (notes) {
+        if (res.otaNotes) { notes.textContent = res.otaNotes.slice(0, 340); notes.hidden = false; }
+        else notes.hidden = true;
+      }
+      if (btnOta) { btnOta.textContent = "Update Now"; btnOta.hidden = false; }
+      if (btnInstall) btnInstall.hidden = true;
+      if (silent && skyAutoOtaEnabled() && window.SkyNative?.applyOtaUpdate) {
+        callNative("applyOtaUpdate").then((r) => {
+          if (r?.ok) {
+            if (btnOta) {
+              btnOta.textContent = "Reload to Apply";
+              btnOta.hidden = false;
+              btnOta.onclick = () => window.SkyNative?.reloadApp?.() || location.reload();
+            }
+            if (status) status.textContent = `Live update v${r.appliedVersion} ready! Tap Reload to Apply.`;
+            showToast(`Sky live update v${r.appliedVersion} ready — tap Link → Reload.`, false);
+          }
+        }).catch(() => {});
+      } else if (!silent) {
+        showToast(`Sky live update v${res.otaLatestVersion} ready!`, false);
+      }
+    } else if (res.otaNeedsNative || (res.updateAvailable && !res.otaAvailable)) {
+      if (badge) badge.textContent = `v${res.latestVersion} APK`;
       const sizeStr = res.sizeBytes ? ` (${fmtBytes(res.sizeBytes)})` : "";
-      if (status) status.textContent = `Update v${res.latestVersion} available${sizeStr}. Current: v${res.currentVersion}.`;
+      if (status) status.textContent = `Native APK update v${res.latestVersion} available${sizeStr}.`;
       if (notes) {
         const parts = [];
-        if (res.notes) parts.push(res.notes.slice(0, 340));
+        if (res.notes) parts.push(res.notes.slice(0, 300));
         if (res.sha256) parts.push(`SHA-256: ${res.sha256.slice(0, 16)}…`);
         if (parts.length) { notes.textContent = parts.join("\n"); notes.hidden = false; }
         else notes.hidden = true;
       }
-      if (btnInstall) {
-        btnInstall.textContent = "Download ↗";
-        btnInstall.hidden = false;
-      }
-      if (!silent) showToast(`Sky update v${res.latestVersion} available!`, false);
-    } else if (res.ok) {
+      if (btnOta) btnOta.hidden = true;
+      if (btnInstall) { btnInstall.textContent = "APK ↗"; btnInstall.hidden = false; }
+      if (!silent) showToast(`Sky APK update v${res.latestVersion} available.`, false);
+    } else if (res.ok || res.otaOk) {
+      if (btnOta) btnOta.hidden = true;
       if (btnInstall) btnInstall.hidden = true;
       if (notes) notes.hidden = true;
-      if (status) status.textContent = `Up to date (v${res.currentVersion}).`;
+      if (status) status.textContent = res.otaActive
+        ? `Up to date on live UI v${res.activeOtaVersion} (native v${res.currentVersion}).`
+        : `Up to date (v${res.currentVersion}).`;
       if (!silent) showToast("Already on the latest Sky version.", false);
     } else if (!silent) {
       if (status) status.textContent = res.error || "Could not check GitHub Releases.";
@@ -1428,16 +1463,29 @@
   }
 
   function bindSkyUpdater() {
+    const autoBox = $("opt-sky-auto-ota");
+    if (autoBox) {
+      autoBox.checked = skyAutoOtaEnabled();
+      autoBox.addEventListener("change", () => {
+        try { localStorage.setItem("s30pro-sky-auto-ota", autoBox.checked ? "1" : "0"); } catch {}
+        showToast(autoBox.checked ? "Auto live UI updates enabled." : "Auto live UI updates disabled.");
+      });
+    }
+
     let cur = null;
     try {
       const raw = window.SkyNative?.getAppVersion?.();
       if (raw) cur = JSON.parse(raw);
     } catch {}
-    if (cur?.versionName) $("sky-update-badge").textContent = `v${cur.versionName}`;
+    if (cur?.versionName) {
+      const shown = cur.otaVersion || cur.versionName;
+      $("sky-update-badge").textContent = cur.otaActive ? `v${shown} (OTA)` : `v${shown}`;
+      if ($("btn-sky-reset-ota")) $("btn-sky-reset-ota").hidden = !cur.otaActive;
+    }
 
     $("btn-sky-update-check")?.addEventListener("click", async () => {
       if (!window.SkyNative?.checkAppUpdate) {
-        $("sky-update-status").textContent = "GitHub update checker runs inside the installed Android APK.";
+        $("sky-update-status").textContent = "Live OTA updater runs inside the installed Android APK.";
         return;
       }
       $("btn-sky-update-check").disabled = true;
@@ -1446,13 +1494,36 @@
       applySkyUpdateResult(res, false);
     });
 
+    $("btn-sky-update-ota")?.addEventListener("click", async () => {
+      if (!window.SkyNative?.applyOtaUpdate) return;
+      $("btn-sky-update-ota").disabled = true;
+      $("sky-update-status").textContent = "Downloading & verifying live Sky bundle…";
+      const res = await callNative("applyOtaUpdate");
+      $("btn-sky-update-ota").disabled = false;
+      if (res?.ok) {
+        showToast(`Updated Sky to v${res.appliedVersion}! Reloading…`, false);
+        setTimeout(() => { window.SkyNative?.reloadApp?.() || location.reload(); }, 650);
+      } else {
+        $("sky-update-status").textContent = res?.error || "Live update failed.";
+        showToast(res?.error || "Live update failed.", true);
+      }
+    });
+
+    $("btn-sky-reset-ota")?.addEventListener("click", async () => {
+      const res = await callNative("resetOtaUpdate");
+      if (res?.ok) {
+        showToast("Reset to built-in Sky UI. Reloading…", false);
+        setTimeout(() => { window.SkyNative?.reloadApp?.() || location.reload(); }, 500);
+      }
+    });
+
     $("btn-sky-update-install")?.addEventListener("click", async () => {
       if (!window.SkyNative?.installAppUpdate) return;
       $("btn-sky-update-install").disabled = true;
       const res = await callNative("installAppUpdate");
       $("btn-sky-update-install").disabled = false;
       if (res?.ok) {
-        $("sky-update-status").textContent = `Opened v${res.latestVersion} download in your browser — tap the file when done to update.`;
+        $("sky-update-status").textContent = `Opened v${res.latestVersion} APK download in your browser.`;
         showToast("Download started in browser.", false);
       } else {
         $("sky-update-status").textContent = res?.error || "Could not open download link.";
@@ -1463,6 +1534,11 @@
     $("btn-sky-update-releases")?.addEventListener("click", () => {
       if (window.SkyNative?.openReleasesPage) window.SkyNative.openReleasesPage();
       else window.open("https://github.com/Fryedrocket/seestar-s30-apps/releases", "_blank", "noopener");
+    });
+
+    $("btn-sky-obtainium")?.addEventListener("click", () => {
+      window.open("obtainium://add/https://github.com/Fryedrocket/seestar-s30-apps", "_blank", "noopener");
+      showToast("Opening Obtainium for automatic native APK updates.", false);
     });
 
     if (window.SkyNative?.checkAppUpdate) {

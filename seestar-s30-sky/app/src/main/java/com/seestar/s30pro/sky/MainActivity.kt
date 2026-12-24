@@ -28,6 +28,7 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var webView: WebView
     private lateinit var alpaca: SkyAlpacaClient
     private lateinit var updater: AppUpdater
+    private lateinit var ota: OtaAssetManager
     private val ioPool = Executors.newCachedThreadPool()
     @Volatile private var pendingContext: JSONObject = JSONObject()
 
@@ -55,6 +56,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         alpaca = SkyAlpacaClient(this)
         updater = AppUpdater(this)
+        ota = OtaAssetManager(this)
         parseIncomingIntent(intent)
 
         webView = WebView(this).apply {
@@ -66,7 +68,29 @@ class MainActivity : Activity(), SensorEventListener {
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
             settings.setSupportZoom(false)
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?
+                ): android.webkit.WebResourceResponse? {
+                    val u = request?.url?.toString() ?: return null
+                    val prefix = "file:///android_asset/sky/"
+                    if (u.startsWith(prefix)) {
+                        val name = u.substring(prefix.length).substringBefore('?').substringBefore('#')
+                        val f = ota.openActiveAssetFile(name) ?: return null
+                        val mime = when {
+                            name.endsWith(".html") -> "text/html"
+                            name.endsWith(".css") -> "text/css"
+                            name.endsWith(".js") -> "application/javascript"
+                            else -> "application/octet-stream"
+                        }
+                        return try {
+                            android.webkit.WebResourceResponse(mime, "utf-8", java.io.FileInputStream(f))
+                        } catch (_: Throwable) { null }
+                    }
+                    return null
+                }
+            }
             webChromeClient = WebChromeClient()
             addJavascriptInterface(SkyNativeBridge(), "SkyNative")
         }
@@ -338,12 +362,41 @@ class MainActivity : Activity(), SensorEventListener {
         @JavascriptInterface
         fun getAppVersion(): String {
             val (name, code) = updater.currentVersion()
-            return JSONObject().put("versionName", name).put("versionCode", code).toString()
+            val (otaVer, otaCode) = ota.activeVersion()
+            return JSONObject()
+                .put("versionName", name)
+                .put("versionCode", code)
+                .put("otaVersion", otaVer ?: JSONObject.NULL)
+                .put("otaCode", otaCode)
+                .put("otaActive", otaVer != null)
+                .toString()
         }
 
         @JavascriptInterface
         fun checkAppUpdate(cbId: String) = runAsync(cbId) {
-            updater.checkForUpdate()
+            val (curName, curCode) = updater.currentVersion()
+            val res = updater.checkForUpdate()
+            val otaRes = ota.checkOta(curName, curCode)
+            for (k in otaRes.keys()) res.put(k, otaRes.opt(k))
+            res
+        }
+
+        @JavascriptInterface
+        fun applyOtaUpdate(cbId: String) = runAsync(cbId) {
+            val (curName, curCode) = updater.currentVersion()
+            ota.applyOtaUpdate(curName, curCode)
+        }
+
+        @JavascriptInterface
+        fun resetOtaUpdate(cbId: String) = runAsync(cbId) {
+            ota.resetToBuiltIn()
+        }
+
+        @JavascriptInterface
+        fun reloadApp() {
+            runOnUiThread {
+                if (this@MainActivity::webView.isInitialized) webView.reload()
+            }
         }
 
         @JavascriptInterface

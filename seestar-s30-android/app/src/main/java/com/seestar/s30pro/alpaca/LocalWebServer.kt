@@ -18,7 +18,10 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 
-class LocalWebServer(private val context: Context) {
+class LocalWebServer(
+    private val context: Context,
+    private val ota: OtaAssetManager? = null
+) {
     private val session = SeestarSession()
     private var serverSocket: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool()
@@ -436,7 +439,8 @@ class LocalWebServer(private val context: Context) {
         val clean = if (rawPath == "/" || rawPath.isEmpty()) "index.html" else rawPath.trimStart('/')
         if (clean.contains("..")) return sendJson(out, JSONObject().put("error", "Forbidden"), "403 Forbidden")
         try {
-            val bytes = context.assets.open("static/$clean").use { it.readBytes() }
+            val bytes = ota?.readActiveAsset(clean)
+                ?: context.assets.open("static/$clean").use { it.readBytes() }
             writeResp(out, "200 OK", mimeFor(clean), bytes)
         } catch (_: Throwable) {
             sendJson(out, JSONObject().put("error", "Not found"), "404 Not Found")

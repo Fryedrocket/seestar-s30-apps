@@ -24,6 +24,7 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var localServer: LocalWebServer
     private lateinit var updater: AppUpdater
+    private lateinit var ota: OtaAssetManager
     private val ioPool = Executors.newSingleThreadExecutor()
     @Volatile private var pendingDeepLink: org.json.JSONObject? = null
 
@@ -35,7 +36,8 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.parseColor("#111827")
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        localServer = LocalWebServer(this)
+        ota = OtaAssetManager(this)
+        localServer = LocalWebServer(this, ota)
         updater = AppUpdater(this)
         val port = localServer.start()
         pendingDeepLink = parseDeepLink(intent)
@@ -249,21 +251,70 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun getAppVersion(): String {
             val (name, code) = updater.currentVersion()
-            return org.json.JSONObject().put("versionName", name).put("versionCode", code).toString()
+            val (otaVer, otaCode) = ota.activeVersion()
+            return org.json.JSONObject()
+                .put("versionName", name)
+                .put("versionCode", code)
+                .put("otaVersion", otaVer ?: org.json.JSONObject.NULL)
+                .put("otaCode", otaCode)
+                .put("otaActive", otaVer != null)
+                .toString()
         }
 
         @JavascriptInterface
         fun checkAppUpdate(cbName: String) {
             val safe = cbName.replace(Regex("[^a-zA-Z0-9_]"), "")
             ioPool.execute {
-                val res = updater.checkForUpdate().toString()
+                val (curName, curCode) = updater.currentVersion()
+                val res = updater.checkForUpdate()
+                val otaRes = ota.checkOta(curName, curCode)
+                for (k in otaRes.keys()) res.put(k, otaRes.opt(k))
+                val out = res.toString()
                 if (safe.isNotEmpty()) {
                     runOnUiThread {
                         if (this@MainActivity::webView.isInitialized) {
-                            webView.evaluateJavascript("window.$safe && window.$safe($res);", null)
+                            webView.evaluateJavascript("window.$safe && window.$safe($out);", null)
                         }
                     }
                 }
+            }
+        }
+
+        @JavascriptInterface
+        fun applyOtaUpdate(cbName: String) {
+            val safe = cbName.replace(Regex("[^a-zA-Z0-9_]"), "")
+            ioPool.execute {
+                val (curName, curCode) = updater.currentVersion()
+                val out = ota.applyOtaUpdate(curName, curCode).toString()
+                if (safe.isNotEmpty()) {
+                    runOnUiThread {
+                        if (this@MainActivity::webView.isInitialized) {
+                            webView.evaluateJavascript("window.$safe && window.$safe($out);", null)
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun resetOtaUpdate(cbName: String) {
+            val safe = cbName.replace(Regex("[^a-zA-Z0-9_]"), "")
+            ioPool.execute {
+                val out = ota.resetToBuiltIn().toString()
+                if (safe.isNotEmpty()) {
+                    runOnUiThread {
+                        if (this@MainActivity::webView.isInitialized) {
+                            webView.evaluateJavascript("window.$safe && window.$safe($out);", null)
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun reloadApp() {
+            runOnUiThread {
+                if (this@MainActivity::webView.isInitialized) webView.reload()
             }
         }
 

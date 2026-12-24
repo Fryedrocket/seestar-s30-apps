@@ -1938,42 +1938,69 @@
     return `${n} B`;
   }
 
+  function autoOtaEnabled() {
+    try { return localStorage.getItem("s30pro-auto-ota") !== "0"; } catch { return true; }
+  }
+
   function applyUpdateResult(res, silent = false) {
     const pill = $("update-state-pill");
     const status = $("update-status-text");
     const notes = $("update-notes");
     const btnCheck = $("btn-update-check");
+    const btnOta = $("btn-update-ota");
     const btnInstall = $("btn-update-install");
+    const btnReset = $("btn-update-reset-ota");
     const dot = $("more-update-dot");
     if (btnCheck) btnCheck.disabled = false;
     if (!res) return;
 
-    if (res.currentVersion && pill && !res.updateAvailable) {
-      pill.textContent = `v${res.currentVersion}`;
+    if (btnReset) btnReset.hidden = !res.otaActive;
+    const shownVer = res.activeOtaVersion || res.currentVersion;
+    if (shownVer && pill && !res.otaAvailable && !res.updateAvailable) {
+      pill.textContent = res.otaActive ? `v${shownVer} (OTA)` : `v${shownVer}`;
       pill.className = "badge";
     }
-    if (res.updateAvailable) {
+
+    if (res.otaAvailable) {
       if (dot) dot.hidden = false;
-      if (pill) { pill.textContent = `v${res.latestVersion} available`; pill.className = "badge is-good"; }
+      if (pill) { pill.textContent = `UI v${res.otaLatestVersion}`; pill.className = "badge is-good"; }
+      const sizeStr = res.otaSizeBytes ? ` (${fmtBytes(res.otaSizeBytes)})` : "";
+      if (status) status.textContent = `Live update v${res.otaLatestVersion} ready${sizeStr} — updates instantly with NO APK download.`;
+      if (notes) {
+        if (res.otaNotes) { notes.textContent = res.otaNotes.slice(0, 340); notes.hidden = false; }
+        else notes.hidden = true;
+      }
+      if (btnOta) { btnOta.textContent = "Update Now"; btnOta.hidden = false; }
+      if (btnInstall) btnInstall.hidden = true;
+      if (silent && autoOtaEnabled() && window.AndroidBridge?.applyOtaUpdate) {
+        if (status) status.textContent = `Applying live update v${res.otaLatestVersion}…`;
+        window.AndroidBridge.applyOtaUpdate("__onAlpacaOtaAppliedSilent");
+      } else if (!silent) {
+        showToast(`Live update v${res.otaLatestVersion} ready (no APK needed).`, false);
+      }
+    } else if (res.otaNeedsNative || (res.updateAvailable && !res.otaAvailable)) {
+      if (dot) dot.hidden = false;
+      if (pill) { pill.textContent = `v${res.latestVersion} APK`; pill.className = "badge is-good"; }
       const sizeStr = res.sizeBytes ? ` (${fmtBytes(res.sizeBytes)})` : "";
-      if (status) status.textContent = `New version v${res.latestVersion} is ready${sizeStr}. Current: v${res.currentVersion}.`;
+      if (status) status.textContent = `Native APK update v${res.latestVersion} available${sizeStr} (contains Kotlin changes).`;
       if (notes) {
         const parts = [];
-        if (res.notes) parts.push(res.notes.slice(0, 340));
+        if (res.notes) parts.push(res.notes.slice(0, 300));
         if (res.sha256) parts.push(`SHA-256: ${res.sha256.slice(0, 16)}…`);
         if (parts.length) { notes.textContent = parts.join("\n"); notes.hidden = false; }
         else notes.hidden = true;
       }
-      if (btnInstall) {
-        btnInstall.textContent = "Download Update ↗";
-        btnInstall.hidden = false;
-      }
-      if (!silent) showToast(`Update v${res.latestVersion} available on GitHub.`, false);
-    } else if (res.ok) {
+      if (btnOta) btnOta.hidden = true;
+      if (btnInstall) { btnInstall.textContent = "APK ↗"; btnInstall.hidden = false; }
+      if (!silent) showToast(`Native APK update v${res.latestVersion} available.`, false);
+    } else if (res.ok || res.otaOk) {
       if (dot) dot.hidden = true;
+      if (btnOta) btnOta.hidden = true;
       if (btnInstall) btnInstall.hidden = true;
       if (notes) notes.hidden = true;
-      if (status) status.textContent = `You're up to date on v${res.currentVersion}.`;
+      if (status) status.textContent = res.otaActive
+        ? `Up to date on live UI v${res.activeOtaVersion} (native v${res.currentVersion}).`
+        : `You're up to date on v${res.currentVersion}.`;
       if (!silent) showToast("Already on the latest version.", false);
     } else if (!silent) {
       if (status) status.textContent = res.error || "Could not check GitHub Releases.";
@@ -1984,12 +2011,41 @@
 
   window.__onAlpacaUpdateCheck = (res) => applyUpdateResult(res, false);
   window.__onAlpacaUpdateCheckSilent = (res) => applyUpdateResult(res, true);
+  window.__onAlpacaOtaApplied = (res) => {
+    const btnOta = $("btn-update-ota");
+    if (btnOta) btnOta.disabled = false;
+    if (res?.ok) {
+      showToast(`Updated to v${res.appliedVersion}! Reloading…`, false);
+      setTimeout(() => { window.AndroidBridge?.reloadApp?.() || location.reload(); }, 650);
+    } else {
+      $("update-status-text").textContent = res?.error || "Live update failed.";
+      showToast(res?.error || "Live update failed.", true);
+    }
+  };
+  window.__onAlpacaOtaAppliedSilent = (res) => {
+    if (res?.ok) {
+      const btnOta = $("btn-update-ota");
+      if (btnOta) {
+        btnOta.textContent = "Reload to Apply";
+        btnOta.hidden = false;
+        btnOta.onclick = () => window.AndroidBridge?.reloadApp?.() || location.reload();
+      }
+      $("update-status-text").textContent = `Live update v${res.appliedVersion} downloaded & verified! Tap Reload to Apply.`;
+      showToast(`Live update v${res.appliedVersion} ready — tap Reload in More tab.`, false);
+    }
+  };
+  window.__onAlpacaOtaReset = (res) => {
+    if (res?.ok) {
+      showToast("Reset to built-in UI. Reloading…", false);
+      setTimeout(() => { window.AndroidBridge?.reloadApp?.() || location.reload(); }, 500);
+    }
+  };
   window.__onAlpacaUpdateInstall = (res) => {
     const btnInstall = $("btn-update-install");
     const status = $("update-status-text");
     if (btnInstall) btnInstall.disabled = false;
     if (res?.ok) {
-      if (status) status.textContent = `Opened v${res.latestVersion} download in your browser — tap the file when done to update.`;
+      if (status) status.textContent = `Opened v${res.latestVersion} APK download in your browser.`;
       showToast("Download started in browser.", false);
     } else {
       if (status) status.textContent = res?.error || "Could not open download link.";
@@ -1998,21 +2054,45 @@
   };
 
   function bindUpdater() {
+    const autoBox = $("opt-auto-ota");
+    if (autoBox) {
+      autoBox.checked = autoOtaEnabled();
+      autoBox.addEventListener("change", () => {
+        try { localStorage.setItem("s30pro-auto-ota", autoBox.checked ? "1" : "0"); } catch {}
+        showToast(autoBox.checked ? "Auto live UI updates enabled." : "Auto live UI updates disabled.");
+      });
+    }
+
     let cur = null;
     try {
       const raw = window.AndroidBridge?.getAppVersion?.();
       if (raw) cur = JSON.parse(raw);
     } catch {}
-    if (cur?.versionName) $("update-state-pill").textContent = `v${cur.versionName}`;
+    if (cur?.versionName) {
+      const shown = cur.otaVersion || cur.versionName;
+      $("update-state-pill").textContent = cur.otaActive ? `v${shown} (OTA)` : `v${shown}`;
+      if ($("btn-update-reset-ota")) $("btn-update-reset-ota").hidden = !cur.otaActive;
+    }
 
     $("btn-update-check")?.addEventListener("click", () => {
       if (!window.AndroidBridge?.checkAppUpdate) {
-        $("update-status-text").textContent = "GitHub update checker runs inside the installed Android APK.";
+        $("update-status-text").textContent = "Live OTA updater runs inside the installed Android APK.";
         return;
       }
       $("btn-update-check").disabled = true;
       $("update-status-text").textContent = "Checking GitHub Releases…";
       window.AndroidBridge.checkAppUpdate("__onAlpacaUpdateCheck");
+    });
+
+    $("btn-update-ota")?.addEventListener("click", () => {
+      if (!window.AndroidBridge?.applyOtaUpdate) return;
+      $("btn-update-ota").disabled = true;
+      $("update-status-text").textContent = "Downloading & verifying live UI bundle…";
+      window.AndroidBridge.applyOtaUpdate("__onAlpacaOtaApplied");
+    });
+
+    $("btn-update-reset-ota")?.addEventListener("click", () => {
+      window.AndroidBridge?.resetOtaUpdate?.("__onAlpacaOtaReset");
     });
 
     $("btn-update-install")?.addEventListener("click", () => {
@@ -2024,6 +2104,12 @@
     $("btn-update-releases")?.addEventListener("click", () => {
       if (window.AndroidBridge?.openReleasesPage) window.AndroidBridge.openReleasesPage();
       else window.open("https://github.com/Fryedrocket/seestar-s30-apps/releases", "_blank", "noopener");
+    });
+
+    $("btn-update-obtainium")?.addEventListener("click", () => {
+      const url = "obtainium://add/https://github.com/Fryedrocket/seestar-s30-apps";
+      window.open(url, "_blank", "noopener");
+      showToast("Opening Obtainium (or install Obtainium from GitHub for automatic native APK updates).", false);
     });
 
     if (window.AndroidBridge?.checkAppUpdate) {

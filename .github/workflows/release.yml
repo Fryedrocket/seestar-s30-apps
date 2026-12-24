@@ -119,6 +119,57 @@ jobs:
           }
           EOF
           cp dist/updates.json updates.json
+          python3 - <<'PY'
+          import os, json, hashlib, shutil, datetime
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          alp_ver = open("seestar-s30-android/app/build.gradle.kts").read().split('versionName = "')[1].split('"')[0]
+          alp_code = int(open("seestar-s30-android/app/build.gradle.kts").read().split('versionCode = ')[1].splitlines()[0].strip())
+          sky_ver = open("seestar-s30-sky/app/build.gradle.kts").read().split('versionName = "')[1].split('"')[0]
+          sky_code = int(open("seestar-s30-sky/app/build.gradle.kts").read().split('versionCode = ')[1].splitlines()[0].strip())
+
+          def stage_app(prefix, src_dir, names):
+              out = []
+              for name in names:
+                  src = os.path.join(src_dir, name)
+                  asset_name = f"{prefix}-{name}"
+                  dst = os.path.join("dist", asset_name)
+                  shutil.copyfile(src, dst)
+                  raw = open(dst, "rb").read()
+                  out.append({
+                      "path": name,
+                      "url": f"{base}/{asset_name}",
+                      "sha256": hashlib.sha256(raw).hexdigest(),
+                      "sizeBytes": len(raw),
+                  })
+              return out
+
+          ota = {
+              "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "tag": tag,
+              "notes": f"Live UI update {tag} — applies inside both apps with no APK download.",
+              "apps": {
+                  "com.seestar.s30pro.alpaca": {
+                      "bundleVersion": alp_ver,
+                      "bundleCode": alp_code,
+                      "minNativeVersionCode": 15,
+                      "notes": f"S30 Pro Alpaca live UI bundle v{alp_ver}",
+                      "files": stage_app("alpaca", "seestar-s30-android/app/src/main/assets/static", ["index.html", "styles.css", "app.js", "sw.js"]),
+                  },
+                  "com.seestar.s30pro.sky": {
+                      "bundleVersion": sky_ver,
+                      "bundleCode": sky_code,
+                      "minNativeVersionCode": 7,
+                      "notes": f"S30 Pro Sky live UI bundle v{sky_ver}",
+                      "files": stage_app("sky", "seestar-s30-sky/app/src/main/assets/sky", ["index.html", "styles.css", "app.js", "sky-catalog.js", "sky-math.js"]),
+                  },
+              },
+          }
+          with open("dist/ota.json", "w") as f:
+              json.dump(ota, f, indent=2)
+          print(json.dumps(ota, indent=2))
+          PY
           cat dist/updates.json
 
       - name: Publish GitHub Release

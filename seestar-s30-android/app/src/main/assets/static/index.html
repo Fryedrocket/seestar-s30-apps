@@ -624,14 +624,23 @@
             <div class="card" id="update-card">
               <div class="card-head">
                 <h2>App Updates</h2>
-                <span id="update-state-pill" class="badge">v3.2.0</span>
+                <span id="update-state-pill" class="badge">v3.3.0</span>
               </div>
-              <p id="update-status-text" class="muted" style="margin:0 0 0.55rem;font-size:0.82rem">Checks GitHub Releases automatically and opens the APK download in your browser.</p>
+              <p id="update-status-text" class="muted" style="margin:0 0 0.55rem;font-size:0.82rem">UI, framing, and feature updates apply live inside the app — no APK download needed.</p>
               <div id="update-notes" class="hint" style="margin:0 0 0.55rem;white-space:pre-line" hidden></div>
+              <label class="toggle-chip" style="justify-content:space-between;inline-size:100%;margin-bottom:0.55rem">
+                <span>Auto-apply live UI updates on launch</span>
+                <input type="checkbox" id="opt-auto-ota" checked>
+              </label>
               <div class="btn-row" style="margin-top:0">
                 <button type="button" id="btn-update-check" class="btn btn-surface btn-grow">Check</button>
-                <button type="button" id="btn-update-install" class="btn btn-primary btn-grow" hidden>Download Update ↗</button>
+                <button type="button" id="btn-update-ota" class="btn btn-primary btn-grow" hidden>Update Now</button>
+                <button type="button" id="btn-update-install" class="btn btn-primary btn-grow" hidden>APK ↗</button>
                 <button type="button" id="btn-update-releases" class="btn btn-ghost btn-sm">GitHub ↗</button>
+              </div>
+              <div class="btn-row" style="margin-top:0.4rem">
+                <button type="button" id="btn-update-reset-ota" class="btn btn-ghost btn-sm" hidden>Reset Built-In UI</button>
+                <button type="button" id="btn-update-obtainium" class="btn btn-ghost btn-sm">Auto APK (Obtainium) ↗</button>
               </div>
             </div>
 
