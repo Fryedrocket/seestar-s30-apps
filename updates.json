@@ -1,0 +1,24 @@
+{
+  "generatedAt": "2026-12-24T05:30:00Z",
+  "tag": "v3.1.0",
+  "pageUrl": "https://github.com/Fryedrocket/seestar-s30-apps/releases/tag/v3.1.0",
+  "notes": "Initial GitHub release with in-app GitHub Releases auto-updater (SHA-256 verified), independent dual-camera cockpit, per-camera live stacking, hyperbolic autofocus, framing assistant (Tele Box), and internal storage browser.",
+  "apps": {
+    "com.seestar.s30pro.alpaca": {
+      "versionName": "3.1.0",
+      "versionCode": 12,
+      "url": "https://github.com/Fryedrocket/seestar-s30-apps/releases/download/v3.1.0/seestar-s30-alpaca-3.1.0.apk",
+      "sha256": "ddc4b2d4e254ba4c98585a350073af2fc016e111a32476116d55f8d01fe6f7da",
+      "sizeBytes": 1000087,
+      "notes": "S30 Pro Alpaca v3.1.0: In-app GitHub updater, independent dual-camera controls + Cloud-Watch preset, per-camera live stacking, hyperbolic/2-pass autofocus with history, Tele Box framing assistant, and Files storage browser."
+    },
+    "com.seestar.s30pro.sky": {
+      "versionName": "2.1.0",
+      "versionCode": 4,
+      "url": "https://github.com/Fryedrocket/seestar-s30-apps/releases/download/v3.1.0/seestar-s30-sky-2.1.0.apk",
+      "sha256": "7eaa1444bfe29e5c2f08d549b69760a51ba508630fb3ccd77a3a0060021f4df1",
+      "sizeBytes": 882791,
+      "notes": "S30 Pro Sky v2.1.0: In-app GitHub updater with SHA-256 verification, AR compass aiming, mosaic framing planner, 24h altitude curve, Telrad circles, and seamless Alpaca linking."
+    }
+  }
+}

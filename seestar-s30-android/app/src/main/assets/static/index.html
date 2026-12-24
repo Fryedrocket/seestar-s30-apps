@@ -1,0 +1,923 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#04070d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="S30 Pro">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <title>Seestar S30 Pro</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Compact Single-Row Header -->
+    <header class="topbar">
+      <button type="button" id="btn-open-connect" class="conn-pill is-offline" aria-label="Manage Seestar S30 Pro connection">
+        <span class="conn-dot" aria-hidden="true"></span>
+        <span id="conn-badge-text">Connect S30 Pro</span>
+      </button>
+
+      <div class="topbar-actions">
+        <span id="park-badge" class="badge badge-warn" hidden>Parked</span>
+        <button type="button" id="btn-header-sky" class="btn btn-surface btn-sm sky-jump-btn" aria-label="Open S30 Pro Sky planetarium">Sky ↗</button>
+        <button type="button" id="btn-night-vision" class="icon-btn" aria-pressed="false" aria-label="Toggle red night-vision mode" title="Night Vision">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Non-blocking Inline Toast -->
+    <div id="toast-bar" class="toast-bar" role="status" aria-live="polite" hidden>
+      <span id="toast-icon" aria-hidden="true">ℹ</span>
+      <span id="toast-text" class="toast-text"></span>
+      <button type="button" id="toast-close" class="icon-btn icon-btn-sm" aria-label="Dismiss message">×</button>
+    </div>
+
+    <main class="workspace">
+      <!-- ==================== TAB 1: SHOOT (INDEPENDENT DUAL COCKPIT) ==================== -->
+      <div id="panel-shoot" role="tabpanel" aria-labelledby="tab-shoot" class="tabpanel">
+        <div class="tabpanel-inner shoot-layout">
+          <!-- Live Telemetry Strip -->
+          <div id="telemetry-strip" class="telemetry-strip" hidden aria-label="Live session telemetry">
+            <span id="tel-strip-state" class="t-pill is-ok">Tracking</span>
+            <span id="tel-strip-alt" class="t-pill mono">Alt --°</span>
+            <span id="tel-strip-frames" class="t-pill mono">0 frames</span>
+            <span id="tel-strip-temp" class="t-pill mono">--°C</span>
+            <span id="tel-strip-filter" class="t-pill">--</span>
+          </div>
+
+          <!-- Live AF Banner -->
+          <div id="af-live-banner" class="af-live-banner" hidden>
+            <div class="af-live-info">
+              <strong id="af-live-title">Autofocusing…</strong>
+              <span id="af-live-sub" class="mono">Starting sweep</span>
+            </div>
+            <div class="af-live-actions">
+              <button type="button" id="btn-af-banner-view" class="btn btn-surface btn-sm">Curve</button>
+              <button type="button" id="btn-af-banner-stop" class="btn btn-danger btn-sm">Stop</button>
+            </div>
+          </div>
+
+          <!-- Live Capture Sequence Banner -->
+          <div id="seq-live-banner" class="seq-live-banner" hidden>
+            <div class="seq-live-info">
+              <div class="seq-live-top">
+                <strong id="seq-live-title">Sequence 0/10</strong>
+                <span id="seq-live-sub" class="mono muted">ETA --</span>
+              </div>
+              <progress id="seq-live-progress" max="100" value="0">0%</progress>
+            </div>
+            <div class="af-live-actions">
+              <button type="button" id="btn-seq-pause" class="btn btn-surface btn-sm">Pause</button>
+              <button type="button" id="btn-seq-stop" class="btn btn-danger btn-sm">Stop</button>
+            </div>
+          </div>
+
+          <!-- Shoot Main Column -->
+          <div class="shoot-main">
+            <!-- Slim Mode + Global Actions Bar -->
+            <div class="mode-bar">
+              <div class="segmented" role="group" aria-label="Camera layout">
+                <button type="button" id="btn-mode-dual" aria-pressed="true">Dual</button>
+                <button type="button" id="btn-mode-tele" aria-pressed="false">Tele</button>
+                <button type="button" id="btn-mode-wide" aria-pressed="false">Wide</button>
+              </div>
+              <div class="mode-bar-right">
+                <button type="button" id="btn-quick-frame" class="btn btn-ghost btn-sm" title="Framing Assistant">Frame</button>
+                <button type="button" id="btn-quick-seq" class="btn btn-ghost btn-sm" title="Capture Sequencer">
+                  <span id="chip-seq-val">Plan</span>
+                </button>
+                <button type="button" id="btn-fire-both" class="btn btn-primary btn-sm" title="Trigger both cameras together">Both</button>
+                <button type="button" id="btn-stop-all" class="btn btn-danger btn-sm" hidden>Stop All</button>
+              </div>
+            </div>
+
+            <!-- Inline Connect Prompt when Offline -->
+            <div id="offline-card" class="empty-connect-card">
+              <div class="empty-connect-mark" aria-hidden="true">◎</div>
+              <div>
+                <h2>Ready to observe</h2>
+                <p class="muted">Connect your Seestar S30 Pro to control both cameras independently — loop wide-angle for clouds while telephoto captures astrophotos.</p>
+              </div>
+              <button type="button" id="btn-empty-connect" class="btn btn-primary">Scan &amp; Connect</button>
+            </div>
+
+            <!-- Dual / Single Independent Camera Deck -->
+            <div id="preview-grid" class="preview-grid is-dual" hidden>
+              <!-- Telephoto IMX585 (cam=0) -->
+              <section id="cam-pane-0" class="cam-pane is-active" data-cam="0" aria-label="Telephoto camera">
+                <div class="preview-stage">
+                  <canvas id="preview-canvas-0" width="960" height="540" aria-label="Telephoto preview"></canvas>
+                  <div class="hud-row hud-top">
+                    <span class="hud-chip"><strong>Tele</strong> <small id="cam-sub-0">IMX585</small></span>
+                    <div class="hud-top-right-chips">
+                      <span id="cam-stack-badge-0" class="hud-chip hud-stack" hidden>0×</span>
+                      <span id="cam-pill-0" class="hud-chip hud-status">Offline</span>
+                    </div>
+                  </div>
+                  <div class="hud-row hud-bottom">
+                    <span id="cam-metrics-0" class="hud-chip mono" hidden></span>
+                    <div class="hud-actions">
+                      <button type="button" class="hud-btn" id="btn-blink-0" data-blink-cam="0" aria-pressed="false" hidden title="Compare previous frame">A/B</button>
+                      <button type="button" class="hud-btn" data-png-cam="0" aria-label="Save Telephoto PNG">PNG</button>
+                      <a id="btn-save-fits-0" class="hud-btn" href="/api/camera/image.fits?cam=0" download>FITS</a>
+                    </div>
+                  </div>
+                  <div id="preview-overlay-0" class="preview-overlay" hidden>
+                    <div class="overlay-card">
+                      <span id="preview-overlay-text-0">Exposing…</span>
+                      <progress id="exposure-progress-0" max="100" value="0">0%</progress>
+                    </div>
+                  </div>
+                  <div id="preview-empty-0" class="preview-empty">
+                    <span aria-hidden="true" class="empty-glyph">◎</span>
+                    <span>Telephoto · 160mm</span>
+                  </div>
+                </div>
+                <!-- Independent Per-Camera Control Strip (Tele) -->
+                <div class="cam-ctrl-bar">
+                  <button type="button" class="cam-mini-chip" data-cfg-cam="0" aria-label="Telephoto exposure settings">
+                    <span id="cam-exp-lbl-0" class="mono strong">10s</span>
+                    <span id="cam-gain-lbl-0" class="muted mono">G80</span>
+                  </button>
+                  <button type="button" id="btn-loop-0" class="cam-toggle-btn" data-loop-cam="0" aria-pressed="false" title="Loop Telephoto">
+                    <span>∞</span><small>Loop</small>
+                  </button>
+                  <button type="button" id="btn-stack-0" class="cam-toggle-btn" data-stack-cam="0" aria-pressed="false" title="Live Stack Telephoto">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg>
+                    <small id="lbl-stack-0">Stack</small>
+                  </button>
+                  <button type="button" class="cam-toggle-btn" data-refresh-cam="0" title="Refresh Telephoto">
+                    <span>↻</span><small>Pull</small>
+                  </button>
+                  <div class="mini-shutter-ring" id="shutter-ring-0" style="--prog:0%">
+                    <button type="button" id="btn-shutter-0" class="mini-shutter" data-shutter-cam="0" aria-label="Capture Telephoto">
+                      <span class="mini-shutter-inner"></span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Wide-Angle IMX586 (cam=1) -->
+              <section id="cam-pane-1" class="cam-pane" data-cam="1" aria-label="Wide-Angle camera">
+                <div class="preview-stage">
+                  <canvas id="preview-canvas-1" width="960" height="540" aria-label="Wide-Angle preview"></canvas>
+                  <div class="hud-row hud-top">
+                    <span class="hud-chip"><strong>Wide</strong> <small id="cam-sub-1">IMX586</small></span>
+                    <div class="hud-top-right-chips">
+                      <span id="cam-stack-badge-1" class="hud-chip hud-stack" hidden>0×</span>
+                      <span id="cam-pill-1" class="hud-chip hud-status">Offline</span>
+                    </div>
+                  </div>
+                  <div class="hud-row hud-bottom">
+                    <span id="cam-metrics-1" class="hud-chip mono" hidden></span>
+                    <div class="hud-actions">
+                      <button type="button" class="hud-btn" id="btn-blink-1" data-blink-cam="1" aria-pressed="false" hidden title="Compare previous frame">A/B</button>
+                      <button type="button" class="hud-btn" data-png-cam="1" aria-label="Save Wide-Angle PNG">PNG</button>
+                      <a id="btn-save-fits-1" class="hud-btn" href="/api/camera/image.fits?cam=1" download>FITS</a>
+                    </div>
+                  </div>
+                  <div id="preview-overlay-1" class="preview-overlay" hidden>
+                    <div class="overlay-card">
+                      <span id="preview-overlay-text-1">Exposing…</span>
+                      <progress id="exposure-progress-1" max="100" value="0">0%</progress>
+                    </div>
+                  </div>
+                  <div id="preview-empty-1" class="preview-empty">
+                    <span aria-hidden="true" class="empty-glyph">◉</span>
+                    <span>Wide-Angle · 6mm</span>
+                  </div>
+                </div>
+                <!-- Independent Per-Camera Control Strip (Wide) -->
+                <div class="cam-ctrl-bar">
+                  <button type="button" class="cam-mini-chip" data-cfg-cam="1" aria-label="Wide-Angle exposure settings">
+                    <span id="cam-exp-lbl-1" class="mono strong">1s</span>
+                    <span id="cam-gain-lbl-1" class="muted mono">G120</span>
+                  </button>
+                  <button type="button" id="btn-loop-1" class="cam-toggle-btn" data-loop-cam="1" aria-pressed="false" title="Loop Wide-Angle (Cloud Watch)">
+                    <span>∞</span><small>Loop</small>
+                  </button>
+                  <button type="button" id="btn-stack-1" class="cam-toggle-btn" data-stack-cam="1" aria-pressed="false" title="Live Stack Wide-Angle">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg>
+                    <small id="lbl-stack-1">Stack</small>
+                  </button>
+                  <button type="button" class="cam-toggle-btn" data-refresh-cam="1" title="Refresh Wide-Angle">
+                    <span>↻</span><small>Pull</small>
+                  </button>
+                  <div class="mini-shutter-ring" id="shutter-ring-1" style="--prog:0%">
+                    <button type="button" id="btn-shutter-1" class="mini-shutter" data-shutter-cam="1" aria-label="Capture Wide-Angle">
+                      <span class="mini-shutter-inner"></span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <!-- Quick Optics Chips (Filter / Focus / Dew) -->
+            <div class="quick-chips optics-row">
+              <button type="button" id="btn-quick-filter" class="qchip" aria-label="Change filter">
+                <span class="qchip-k">Filter</span>
+                <span id="chip-filter-val" class="qchip-v">--</span>
+              </button>
+              <button type="button" id="btn-quick-af" class="qchip" aria-label="Start autofocus">
+                <span class="qchip-k">Focus</span>
+                <span id="chip-focus-val" class="qchip-v mono">--</span>
+              </button>
+              <button type="button" id="btn-quick-dew" class="qchip" aria-label="Toggle dew heater">
+                <span class="qchip-k">Dew</span>
+                <span id="chip-dew-val" class="qchip-v">--</span>
+              </button>
+            </div>
+
+            <!-- Collapsible Image Tools (Histogram & Stretch Presets) -->
+            <details class="disclosure-card" id="stretch-drawer">
+              <summary>
+                <span>Histogram &amp; Image Stretch</span>
+                <span id="drawer-summary-stats" class="mono muted">Auto</span>
+              </summary>
+              <div class="disclosure-body">
+                <div class="stf-presets" role="group" aria-label="Stretch presets">
+                  <button type="button" class="cat-chip" data-stf-preset="auto" aria-pressed="true">Auto</button>
+                  <button type="button" class="cat-chip" data-stf-preset="linear" aria-pressed="false">Linear</button>
+                  <button type="button" class="cat-chip" data-stf-preset="mild" aria-pressed="false">Mild</button>
+                  <button type="button" class="cat-chip" data-stf-preset="deep" aria-pressed="false">Deep-Sky</button>
+                </div>
+                <div class="stf-wrap">
+                  <canvas id="hist-canvas" width="280" height="58" aria-label="Active camera histogram"></canvas>
+                  <div class="stf-sliders">
+                    <label class="slider-field">
+                      <span>Black <output id="out-black" class="mono">0.00</output></span>
+                      <input type="range" id="stf-black" min="0" max="0.9" step="0.01" value="0">
+                    </label>
+                    <label class="slider-field">
+                      <span>Mid <output id="out-mid" class="mono">0.25</output></span>
+                      <input type="range" id="stf-mid" min="0.03" max="0.95" step="0.01" value="0.25">
+                    </label>
+                    <label class="slider-field">
+                      <span>White <output id="out-white" class="mono">1.00</output></span>
+                      <input type="range" id="stf-white" min="0.1" max="1" step="0.01" value="1">
+                    </label>
+                    <button type="button" id="btn-auto-stf" class="btn btn-surface btn-sm">Reset</button>
+                  </div>
+                </div>
+                <dl class="mini-specs">
+                  <div><dt>Sensor</dt><dd id="cam-sensor">--</dd></div>
+                  <div><dt>Size</dt><dd id="cam-dims" class="mono">--</dd></div>
+                  <div><dt>Temp</dt><dd id="cam-temp" class="mono">--</dd></div>
+                  <div><dt>Format</dt><dd id="cam-fmt" class="mono">--</dd></div>
+                </dl>
+              </div>
+            </details>
+
+            <!-- Collapsible Session Frame Log -->
+            <details class="disclosure-card" id="session-log-drawer">
+              <summary>
+                <span>Session Frames</span>
+                <span id="session-log-count" class="mono muted">0 captured</span>
+              </summary>
+              <div class="disclosure-body">
+                <div id="session-log-list" class="session-log-list">
+                  <p class="muted" style="margin:0;font-size:0.8rem">Frames captured during this session appear here with HFD &amp; star count.</p>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== TAB 2: SKY ==================== -->
+      <div id="panel-sky" role="tabpanel" aria-labelledby="tab-sky" class="tabpanel" hidden="until-found">
+        <div class="tabpanel-inner sky-layout">
+          <div class="sky-primary">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Telescope</h2>
+                  <p id="mount-coords-summary" class="mono muted card-sub">RA -- · Dec -- · Alt --°</p>
+                </div>
+                <span id="mount-state-pill" class="badge">Offline</span>
+              </div>
+              <div class="action-grid">
+                <button type="button" id="btn-track-toggle" class="btn btn-surface">
+                  <span id="btn-track-label">Track</span>
+                </button>
+                <button type="button" id="btn-unpark" class="btn btn-surface">Unpark</button>
+                <button type="button" id="btn-park" class="btn btn-surface">Park</button>
+                <button type="button" id="btn-abort-slew" class="btn btn-danger">Stop</button>
+              </div>
+              <div id="sky-low-alt-warn" class="warn-strip" hidden>⚠ Pointing low (&lt;15°) — horizon, trees, or rooftops may obstruct frames.</div>
+              <button type="button" id="btn-open-sky-app" class="btn btn-primary btn-block" style="margin-top:0.55rem">Open Full Sky Map ↗</button>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Targets</h2>
+                <input type="search" id="catalog-search" class="search-input" placeholder="Search M42, Vega…" aria-label="Search sky targets">
+              </div>
+              <div class="cat-chips" role="group" aria-label="Target categories">
+                <button type="button" class="cat-chip" data-tcat="up" aria-pressed="false">Up 15°+</button>
+                <button type="button" class="cat-chip" data-tcat="all" aria-pressed="true">All</button>
+                <button type="button" class="cat-chip" data-tcat="Nebula" aria-pressed="false">Nebulae</button>
+                <button type="button" class="cat-chip" data-tcat="Galaxy" aria-pressed="false">Galaxies</button>
+                <button type="button" class="cat-chip" data-tcat="Cluster" aria-pressed="false">Clusters</button>
+                <button type="button" class="cat-chip" data-tcat="Star" aria-pressed="false">Stars</button>
+              </div>
+              <div id="catalog-list" class="target-grid"></div>
+            </div>
+          </div>
+
+          <div class="sky-secondary">
+            <div class="card">
+              <div class="card-head">
+                <h2>Pointing</h2>
+                <span id="tel-altaz-badge" class="mono muted">--° / --°</span>
+              </div>
+              <div class="sky-wrap">
+                <canvas id="sky-canvas" width="400" height="400" aria-label="Live altitude azimuth sky dome"></canvas>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Nudge</h2>
+                <select id="slew-rate" aria-label="Slew speed" class="compact-select">
+                  <option value="0.25">Fine (0.25°/s)</option>
+                  <option value="0.5">Slow (0.5°/s)</option>
+                  <option value="1.5" selected>Medium (1.5°/s)</option>
+                  <option value="4.0">Fast (4.0°/s)</option>
+                </select>
+              </div>
+              <div class="slew-pad" role="group" aria-label="Manual directional controls">
+                <div></div>
+                <button type="button" class="btn btn-surface pad-btn" data-axis="1" data-sign="1" aria-label="Move North">N</button>
+                <div></div>
+                <button type="button" class="btn btn-surface pad-btn" data-axis="0" data-sign="-1" aria-label="Move West">W</button>
+                <button type="button" id="btn-pad-stop" class="btn btn-danger pad-btn" aria-label="Stop movement">■</button>
+                <button type="button" class="btn btn-surface pad-btn" data-axis="0" data-sign="1" aria-label="Move East">E</button>
+                <div></div>
+                <button type="button" class="btn btn-surface pad-btn" data-axis="1" data-sign="-1" aria-label="Move South">S</button>
+                <div></div>
+              </div>
+              <button type="button" id="btn-pulse-dither" class="btn btn-ghost btn-block" style="margin-top:0.65rem">
+                Dither (500 ms pulse)
+              </button>
+            </div>
+
+            <details class="disclosure-card">
+              <summary>
+                <span>Enter Coordinates Manually</span>
+                <span class="muted">RA / Dec</span>
+              </summary>
+              <div class="disclosure-body">
+                <div class="form-grid">
+                  <label class="field">
+                    <span>RA (hours)</span>
+                    <input type="number" id="goto-ra" min="0" max="24" step="0.001" value="5.588">
+                  </label>
+                  <label class="field">
+                    <span>Dec (degrees)</span>
+                    <input type="number" id="goto-dec" min="-90" max="90" step="0.001" value="-5.391">
+                  </label>
+                </div>
+                <div class="btn-row">
+                  <button type="button" id="btn-goto" class="btn btn-primary btn-grow">GoTo Coordinates</button>
+                  <button type="button" id="btn-sync" class="btn btn-surface">Sync</button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== TAB 3: FOCUS & OPTICS (UPGRADED AF) ==================== -->
+      <div id="panel-focus" role="tabpanel" aria-labelledby="tab-focus" class="tabpanel" hidden="until-found">
+        <div class="tabpanel-inner focus-layout">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Focus &amp; Auto Focus</h2>
+                <p id="af-message" class="card-sub muted">Hyperbolic &amp; parabolic V-curve auto-select.</p>
+              </div>
+              <div class="segmented" role="group" aria-label="Choose lens">
+                <button type="button" id="btn-foc-tele" aria-pressed="true">Tele</button>
+                <button type="button" id="btn-foc-wide" aria-pressed="false">Wide</button>
+              </div>
+            </div>
+
+            <div class="foc-hero">
+              <div>
+                <span class="metric-k">POSITION</span>
+                <div id="foc-position" class="big-pos mono">--</div>
+              </div>
+              <div class="foc-hero-right">
+                <span id="af-state-pill" class="badge">Idle</span>
+                <span id="foc-meta" class="mono muted">--</span>
+              </div>
+            </div>
+
+            <div class="af-chart-wrap">
+              <canvas id="af-canvas" width="520" height="195" aria-label="Autofocus sharpness curve"></canvas>
+            </div>
+
+            <div class="af-stats-row">
+              <div><span class="metric-k">BEST</span><strong id="af-best-pos" class="mono">--</strong></div>
+              <div><span class="metric-k">HFD</span><strong id="af-best-hfd" class="mono">--</strong></div>
+              <div><span class="metric-k">STARS</span><strong id="af-stars" class="mono">--</strong></div>
+              <div><span class="metric-k">MODEL / R²</span><strong id="af-r2" class="mono">--</strong></div>
+            </div>
+
+            <div class="af-mode-row">
+              <label class="toggle-chip">
+                <input type="checkbox" id="af-two-pass">
+                <span>2-Pass Coarse→Fine</span>
+              </label>
+              <label class="mini-num-chip">
+                <span>Frames/Step</span>
+                <select id="af-frames-per-step">
+                  <option value="1" selected>1×</option>
+                  <option value="2">2×</option>
+                  <option value="3">3×</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="btn-row">
+              <button type="button" id="btn-af-start" class="btn btn-primary btn-lg btn-grow">Auto Focus</button>
+              <button type="button" id="btn-af-abort" class="btn btn-danger btn-lg" disabled>Stop</button>
+            </div>
+
+            <div class="step-row">
+              <button type="button" class="btn btn-surface btn-sm" data-foc-delta="-250">−250</button>
+              <button type="button" class="btn btn-surface btn-sm" data-foc-delta="-50">−50</button>
+              <button type="button" class="btn btn-surface btn-sm" data-foc-delta="-10">−10</button>
+              <button type="button" class="btn btn-surface btn-sm" data-foc-delta="10">+10</button>
+              <button type="button" class="btn btn-surface btn-sm" data-foc-delta="50">+50</button>
+              <button type="button" class="btn btn-surface btn-sm" data-foc-delta="250">+250</button>
+            </div>
+
+            <details class="nested-details">
+              <summary>Focus Settings &amp; Exact Step</summary>
+              <div class="af-params">
+                <label class="field"><span>Step Size</span><input type="number" id="af-step" min="1" max="500" value="20"></label>
+                <label class="field"><span>Points</span><input type="number" id="af-points" min="5" max="15" step="2" value="7"></label>
+                <label class="field"><span>Backlash</span><input type="number" id="af-overshoot" min="0" max="500" value="45"></label>
+                <label class="field"><span>Exp (s)</span><input type="number" id="af-exp" min="0.1" max="15" step="0.1" value="2.0"></label>
+                <label class="field"><span>Gain</span><input type="number" id="af-gain" min="0" max="400" step="10" value="80"></label>
+              </div>
+              <div class="inline-form">
+                <label class="field" style="flex:1"><span>Go to exact position</span><input type="number" id="foc-target" min="0" max="10000" value="1520"></label>
+                <button type="button" id="btn-foc-move" class="btn btn-surface">Move</button>
+                <button type="button" id="btn-foc-halt" class="btn btn-danger">Halt</button>
+              </div>
+            </details>
+
+            <details class="nested-details">
+              <summary>Autofocus History &amp; Temp Drift</summary>
+              <div id="af-history-list" class="session-log-list">
+                <p class="muted" style="margin:0;font-size:0.8rem">Completed autofocus runs will be logged here with temperature &amp; filter.</p>
+              </div>
+            </details>
+          </div>
+
+          <div class="focus-side">
+            <div class="card">
+              <div class="card-head">
+                <h2>Filter</h2>
+                <span id="fw-current-pill" class="badge">--</span>
+              </div>
+              <div id="fw-buttons" class="filter-stack" role="group" aria-label="Filter selection">
+                <p class="muted">Connect to choose a filter.</p>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Dew Heater</h2>
+                <span id="sw-state-pill" class="badge">--</span>
+              </div>
+              <div id="switch-container" class="switch-stack">
+                <p class="muted">Connect to control dew heater.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== TAB 4: FILES (INTERNAL STORAGE BROWSER) ==================== -->
+      <div id="panel-files" role="tabpanel" aria-labelledby="tab-files" class="tabpanel" hidden="until-found">
+        <div class="tabpanel-inner files-layout">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Phone Storage</h2>
+                <p id="storage-folder-label" class="card-sub mono muted">Downloads/SeestarS30Pro</p>
+              </div>
+              <button type="button" id="btn-storage-refresh" class="btn btn-surface btn-sm">↻ Refresh</button>
+            </div>
+            <div class="storage-meter">
+              <div class="storage-bar"><div id="storage-bar-fill" style="inline-size:0%"></div></div>
+              <div class="storage-meta mono muted">
+                <span id="storage-used-txt">-- free</span>
+                <span id="storage-count-txt">0 files</span>
+              </div>
+            </div>
+            <div class="cat-chips" role="group" aria-label="Filter saved captures">
+              <button type="button" class="cat-chip" data-fcat="all" aria-pressed="true">All</button>
+              <button type="button" class="cat-chip" data-fcat="png" aria-pressed="false">PNG</button>
+              <button type="button" class="cat-chip" data-fcat="fits" aria-pressed="false">FITS</button>
+              <button type="button" class="cat-chip" data-fcat="tele" aria-pressed="false">Tele</button>
+              <button type="button" class="cat-chip" data-fcat="wide" aria-pressed="false">Wide</button>
+              <button type="button" class="cat-chip" data-fcat="stack" aria-pressed="false">Stacked</button>
+            </div>
+            <div id="storage-list" class="storage-grid">
+              <p class="muted" style="margin:0;font-size:0.84rem">No saved captures found yet. Tap PNG or FITS on either camera to save.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Seestar Onboard Storage</h2>
+              <span class="badge">Alpaca Limit</span>
+            </div>
+            <p id="scope-storage-note" class="muted" style="margin:0;font-size:0.82rem">
+              Seestar Alpaca firmware does not expose onboard storage listing. Connect via the ZWO Seestar app or USB-C to browse telescope internal storage.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== TAB 5: MORE ==================== -->
+      <div id="panel-more" role="tabpanel" aria-labelledby="tab-more" class="tabpanel" hidden="until-found">
+        <div class="tabpanel-inner more-layout">
+          <div class="more-col">
+            <div class="card">
+              <div class="card-head">
+                <h2>Connection</h2>
+                <span id="more-conn-pill" class="badge">Offline</span>
+              </div>
+              <p id="more-conn-desc" class="muted" style="margin:0 0 0.7rem">Not connected to a Seestar S30 Pro.</p>
+              <div class="btn-row">
+                <button type="button" id="btn-more-connect" class="btn btn-primary btn-grow">Scan &amp; Connect</button>
+                <button type="button" id="btn-more-disconnect" class="btn btn-danger" hidden>Disconnect</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Planetarium Link</h2>
+                <span id="lx200-state-pill" class="badge">LX200 Off</span>
+              </div>
+              <p class="muted" style="margin:0 0 0.6rem;font-size:0.82rem">Open <strong>S30 Pro Sky</strong>, or run the LX200 TCP bridge for <strong>SkySafari Plus/Pro</strong> &amp; <strong>Stellarium Mobile Plus</strong>.</p>
+              <div class="btn-row" style="margin-top:0">
+                <button type="button" id="btn-more-open-sky" class="btn btn-primary btn-grow">Open S30 Pro Sky ↗</button>
+                <button type="button" id="btn-lx200-toggle" class="btn btn-surface">Start LX200</button>
+              </div>
+              <div id="lx200-active-box" class="lx-box" hidden>
+                <div class="lx-addr-row">
+                  <span id="lx200-endpoint" class="mono"></span>
+                  <button type="button" id="btn-lx200-copy" class="btn btn-surface btn-sm">Copy</button>
+                </div>
+                <p class="hint" style="margin-top:0.35rem">SkySafari: <em>Meade LX200 Classic · AltAz GoTo</em> · Stellarium+: <em>LX200 (Network)</em>. Keeps running via foreground service.</p>
+                <pre id="lx200-log" class="code-out" hidden></pre>
+              </div>
+              <p id="lx200-error" class="hint err-cell" hidden></p>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h2>Location &amp; Time</h2></div>
+              <div class="form-grid">
+                <label class="field"><span>Latitude (°)</span><input type="number" id="site-lat" min="-90" max="90" step="0.0001" placeholder="37.7749"></label>
+                <label class="field"><span>Longitude (°)</span><input type="number" id="site-lon" min="-180" max="180" step="0.0001" placeholder="-122.4194"></label>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btn-site-save" class="btn btn-surface btn-grow">Save Location &amp; Sync Clock</button>
+              </div>
+              <p id="site-elev-note" class="hint" hidden>Elevation readout isn't exposed by Seestar Alpaca firmware.</p>
+            </div>
+
+            <div class="card" id="update-card">
+              <div class="card-head">
+                <h2>App Updates</h2>
+                <span id="update-state-pill" class="badge">v3.1.0</span>
+              </div>
+              <p id="update-status-text" class="muted" style="margin:0 0 0.55rem;font-size:0.82rem">Pull updates directly from GitHub Releases (SHA-256 verified).</p>
+              <div id="update-progress-wrap" class="update-progress-wrap" hidden>
+                <div class="storage-bar"><div id="update-progress-fill" style="inline-size:0%"></div></div>
+                <div class="storage-meta mono muted"><span id="update-progress-label">Downloading…</span><span id="update-progress-pct">0%</span></div>
+              </div>
+              <div id="update-notes" class="hint" style="margin:0 0 0.55rem;white-space:pre-line" hidden></div>
+              <div class="btn-row" style="margin-top:0">
+                <button type="button" id="btn-update-check" class="btn btn-surface btn-grow">Check for Updates</button>
+                <button type="button" id="btn-update-install" class="btn btn-primary btn-grow" hidden>Download &amp; Install</button>
+                <button type="button" id="btn-update-releases" class="btn btn-ghost">GitHub ↗</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h2>Detected Hardware</h2></div>
+              <div id="device-list-box" class="device-list"><p class="muted">Not connected.</p></div>
+            </div>
+          </div>
+
+          <div class="more-col">
+            <details class="disclosure-card" open>
+              <summary><span>Diagnostics &amp; REST Log</span><span class="muted">Advanced</span></summary>
+              <div class="disclosure-body">
+                <div class="btn-row" style="margin-top:0;margin-bottom:0.55rem">
+                  <button type="button" id="btn-refresh-logs" class="btn btn-surface btn-sm">↻ Refresh</button>
+                  <button type="button" id="btn-clear-logs" class="btn btn-ghost btn-sm">Clear</button>
+                </div>
+                <div class="table-wrapper log-table-wrap" tabindex="0" role="region" aria-label="Recent Alpaca requests">
+                  <table class="data-table">
+                    <thead><tr><th>Time</th><th>Method</th><th>Endpoint</th><th>Status</th><th>ms</th><th>Details</th></tr></thead>
+                    <tbody id="log-tbody"><tr><td colspan="6" class="muted">No requests yet.</td></tr></tbody>
+                  </table>
+                </div>
+              </div>
+            </details>
+
+            <details class="disclosure-card">
+              <summary><span>Custom Alpaca Action</span><span class="muted">Advanced</span></summary>
+              <div class="disclosure-body">
+                <label class="field">
+                  <span>Action Name</span>
+                  <input type="text" id="action-name" placeholder="Seestar:GetStatus" list="action-presets">
+                  <datalist id="action-presets">
+                    <option value="Seestar:GetStatus"></option>
+                    <option value="Seestar:OpenArm"></option>
+                    <option value="get_event_state"></option>
+                  </datalist>
+                </label>
+                <label class="field" style="margin-top:0.5rem"><span>Parameters</span><input type="text" id="action-params" placeholder="Optional"></label>
+                <div class="btn-row"><button type="button" id="btn-run-action" class="btn btn-surface btn-grow">Run Action</button></div>
+                <pre id="action-output" class="code-out" hidden></pre>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- 5-Tab Floating Glass Pill Navigation -->
+    <nav class="tablist is-five" role="tablist" aria-label="Main navigation">
+      <button type="button" role="tab" id="tab-shoot" aria-selected="true" tabindex="0" data-panel="panel-shoot">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+        <span class="tab-label">Shoot</span>
+      </button>
+      <button type="button" role="tab" id="tab-sky" aria-selected="false" tabindex="-1" data-panel="panel-sky">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/></svg>
+        <span class="tab-label">Sky</span>
+      </button>
+      <button type="button" role="tab" id="tab-focus" aria-selected="false" tabindex="-1" data-panel="panel-focus">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/></svg>
+        <span class="tab-label">Focus</span>
+      </button>
+      <button type="button" role="tab" id="tab-files" aria-selected="false" tabindex="-1" data-panel="panel-files">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 6h6l2 2h10v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"/></svg>
+        <span class="tab-label">Files</span>
+      </button>
+      <button type="button" role="tab" id="tab-more" aria-selected="false" tabindex="-1" data-panel="panel-more">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        <span class="tab-label">More</span>
+        <span id="more-update-dot" class="update-dot" hidden aria-label="Update available"></span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Native Modal: Scan & Connect -->
+  <dialog id="connect-dialog" closedby="any" aria-labelledby="connect-dialog-title">
+    <div class="dialog-header">
+      <h1 id="connect-dialog-title">Connect Seestar S30 Pro</h1>
+      <form method="dialog"><button type="submit" class="icon-btn icon-btn-sm" aria-label="Close">×</button></form>
+    </div>
+    <div class="dialog-body">
+      <div class="section-row">
+        <h2>Nearby Telescopes</h2>
+        <button type="button" id="btn-dlg-discover" class="btn btn-primary btn-sm">Scan Wi-Fi</button>
+      </div>
+      <div id="discovery-results" class="discovery-results">
+        <p class="muted" style="font-size:0.84rem;margin:0">Tap <strong>Scan Wi-Fi</strong> to find your Seestar automatically.</p>
+      </div>
+      <details class="nested-details">
+        <summary>Connect by IP Address &amp; Help</summary>
+        <div class="preset-row">
+          <button type="button" class="btn btn-surface btn-sm" id="btn-preset-ap">AP: 10.0.0.1</button>
+          <button type="button" class="btn btn-surface btn-sm" id="btn-preset-mdns">seestar.local</button>
+        </div>
+        <div class="form-grid" style="margin-top:0.55rem">
+          <label class="field"><span>Host / IP</span><input type="text" id="input-host" placeholder="192.168.1.42"></label>
+          <label class="field"><span>Port</span><input type="number" id="input-port" value="32323" min="1" max="65535"></label>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-manual-connect" class="btn btn-primary btn-grow">Connect</button>
+          <button type="button" id="btn-disconnect" class="btn btn-danger" hidden>Disconnect</button>
+        </div>
+        <ul class="help-list">
+          <li>Turn ON <strong>Seestar Alpaca</strong> in the Seestar app (<em>Advanced → Assistive Features</em>).</li>
+          <li>Unplug USB before connecting over Wi-Fi.</li>
+          <li>Built-in port is <code>32323</code>; <code>seestar_alp</code> bridge uses <code>5555</code>.</li>
+        </ul>
+      </details>
+    </div>
+  </dialog>
+
+  <!-- Native Sheet: Independent Per-Camera Exposure Settings -->
+  <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">
+    <div class="dialog-header">
+      <h1 id="settings-dialog-title">Telephoto Settings</h1>
+      <form method="dialog"><button type="submit" class="icon-btn icon-btn-sm" aria-label="Close">×</button></form>
+    </div>
+    <div class="dialog-body">
+      <div>
+        <span class="metric-k">QUICK PRESETS</span>
+        <div class="preset-pills" role="group" aria-label="Exposure presets">
+          <button type="button" class="btn btn-surface btn-sm" data-exp-preset="0.2">0.2s</button>
+          <button type="button" class="btn btn-surface btn-sm" data-exp-preset="0.5">0.5s</button>
+          <button type="button" class="btn btn-surface btn-sm" data-exp-preset="1.0">1s</button>
+          <button type="button" class="btn btn-surface btn-sm" data-exp-preset="2.0">2s</button>
+          <button type="button" class="btn btn-surface btn-sm" data-exp-preset="5.0">5s</button>
+          <button type="button" class="btn btn-surface btn-sm" data-exp-preset="10.0">10s</button>
+          <button type="button" class="btn btn-surface btn-sm" data-exp-preset="20.0">20s</button>
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <label class="field"><span>Exposure (seconds)</span><input type="number" id="exp-duration" min="0.01" max="120" step="0.1" value="10.0"></label>
+        <label class="field"><span>Gain</span><input type="number" id="exp-gain" min="0" max="400" step="10" value="80"></label>
+        <label class="field"><span>Binning</span>
+          <select id="exp-bin"><option value="1" selected>1×1 (Full res)</option><option value="2">2×2 (Brighter)</option></select>
+        </label>
+        <label class="field"><span>Frame Type</span>
+          <select id="exp-light"><option value="true" selected>Light</option><option value="false">Dark</option></select>
+        </label>
+      </div>
+
+      <div>
+        <span class="metric-k">GAIN PRESETS</span>
+        <div class="preset-pills">
+          <button type="button" class="btn btn-surface btn-sm" data-gain-preset="0">Low (0)</button>
+          <button type="button" class="btn btn-surface btn-sm" data-gain-preset="80">Balanced (80)</button>
+          <button type="button" class="btn btn-surface btn-sm" data-gain-preset="120">Cloud (120)</button>
+          <button type="button" class="btn btn-surface btn-sm" data-gain-preset="200">High (200)</button>
+        </div>
+      </div>
+
+      <button type="button" id="btn-preset-cloudwatch" class="btn btn-surface btn-block">☁ Cloud-Watch Mode (1s · G120 · Loop On)</button>
+      <form method="dialog"><button type="submit" class="btn btn-primary btn-block">Done</button></form>
+    </div>
+  </dialog>
+
+  <!-- Native Sheet: Live Stack Controls -->
+  <dialog id="stack-dialog" closedby="any" aria-labelledby="stack-dialog-title">
+    <div class="dialog-header">
+      <h1 id="stack-dialog-title">Live Stack · Telephoto</h1>
+      <form method="dialog"><button type="submit" class="icon-btn icon-btn-sm" aria-label="Close">×</button></form>
+    </div>
+    <div class="dialog-body">
+      <div class="af-stats-row">
+        <div><span class="metric-k">STACKED</span><strong id="stk-frames" class="mono">0×</strong></div>
+        <div><span class="metric-k">TOTAL EXP</span><strong id="stk-exp" class="mono">0s</strong></div>
+        <div><span class="metric-k">REJECTED</span><strong id="stk-rej" class="mono">0</strong></div>
+        <div><span class="metric-k">SHIFT</span><strong id="stk-shift" class="mono">0,0</strong></div>
+      </div>
+      <label class="toggle-row"><span>Auto Star Alignment (Shift)</span><input type="checkbox" id="stk-align" checked></label>
+      <label class="field"><span>Max HFD Quality Gate (px, 0 = off)</span><input type="number" id="stk-max-hfd" min="0" max="20" step="0.5" value="0"></label>
+      <div class="btn-row">
+        <button type="button" id="btn-stk-toggle" class="btn btn-primary btn-grow">Start Live Stack</button>
+        <button type="button" id="btn-stk-clear" class="btn btn-danger">Clear</button>
+      </div>
+      <div class="btn-row">
+        <button type="button" id="btn-stk-view-mode" class="btn btn-surface btn-grow">Show Stacked View</button>
+        <a id="btn-stk-fits" class="btn btn-surface" href="/api/camera/stack.fits?cam=0" download>Save FITS</a>
+      </div>
+      <button type="button" id="btn-stk-png" class="btn btn-surface btn-block">Save Stacked PNG to Phone</button>
+    </div>
+  </dialog>
+
+  <!-- Native Sheet: Framing Assistant -->
+  <dialog id="framing-dialog" closedby="any" aria-labelledby="framing-dialog-title">
+    <div class="dialog-header">
+      <h1 id="framing-dialog-title">Framing Assistant</h1>
+      <form method="dialog"><button type="submit" class="icon-btn icon-btn-sm" aria-label="Close">×</button></form>
+    </div>
+    <div class="dialog-body">
+      <div>
+        <span class="metric-k">COMPOSITION &amp; RETICLE OVERLAY</span>
+        <div class="overlay-seg is-six" role="group" aria-label="Framing guide" style="margin-top:0.35rem">
+          <button type="button" data-overlay-mode="off" aria-pressed="true">Off</button>
+          <button type="button" data-overlay-mode="cross" aria-pressed="false">Cross</button>
+          <button type="button" data-overlay-mode="thirds" aria-pressed="false">Thirds</button>
+          <button type="button" data-overlay-mode="golden" aria-pressed="false">Golden</button>
+          <button type="button" data-overlay-mode="bullseye" aria-pressed="false">Target</button>
+          <button type="button" data-overlay-mode="telebox" aria-pressed="false">Tele Box</button>
+        </div>
+      </div>
+
+      <dl class="mini-specs">
+        <div><dt>Tele FOV</dt><dd class="mono">4.6° × 2.6°</dd></div>
+        <div><dt>Tele Scale</dt><dd class="mono">4.3″ / px</dd></div>
+        <div><dt>Wide FOV</dt><dd class="mono">63° × 35°</dd></div>
+        <div><dt>Pointing</dt><dd id="frame-pointing" class="mono">--</dd></div>
+      </dl>
+
+      <div class="row-between">
+        <span class="metric-k">LIVE NUDGE</span>
+        <select id="frame-slew-rate" class="compact-select" aria-label="Framing nudge speed">
+          <option value="0.25">Fine (0.25°/s)</option>
+          <option value="0.5" selected>Slow (0.5°/s)</option>
+          <option value="1.5">Medium (1.5°/s)</option>
+        </select>
+      </div>
+      <div class="slew-pad" role="group" aria-label="Framing nudge controls">
+        <div></div>
+        <button type="button" class="btn btn-surface pad-btn frame-pad" data-axis="1" data-sign="1" aria-label="Nudge North">N</button>
+        <div></div>
+        <button type="button" class="btn btn-surface pad-btn frame-pad" data-axis="0" data-sign="-1" aria-label="Nudge West">W</button>
+        <button type="button" id="btn-frame-stop" class="btn btn-danger pad-btn" aria-label="Stop">■</button>
+        <button type="button" class="btn btn-surface pad-btn frame-pad" data-axis="0" data-sign="1" aria-label="Nudge East">E</button>
+        <div></div>
+        <button type="button" class="btn btn-surface pad-btn frame-pad" data-axis="1" data-sign="-1" aria-label="Nudge South">S</button>
+        <div></div>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="btn-frame-sky" class="btn btn-primary btn-grow">Open Sky Map ↗</button>
+        <button type="button" id="btn-dlg-toggle-stretch" class="btn btn-surface">Stretch</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native Sheet: Quick Filter Picker -->
+  <dialog id="filter-dialog" closedby="any" aria-labelledby="filter-dialog-title">
+    <div class="dialog-header">
+      <h1 id="filter-dialog-title">Choose Filter</h1>
+      <form method="dialog"><button type="submit" class="icon-btn icon-btn-sm" aria-label="Close">×</button></form>
+    </div>
+    <div class="dialog-body"><div id="quick-fw-buttons" class="filter-stack"><p class="muted">Connect to choose a filter.</p></div></div>
+  </dialog>
+
+  <!-- Native Sheet: Capture Sequencer -->
+  <dialog id="seq-dialog" closedby="any" aria-labelledby="seq-dialog-title">
+    <div class="dialog-header">
+      <h1 id="seq-dialog-title">Capture Sequencer</h1>
+      <form method="dialog"><button type="submit" class="icon-btn icon-btn-sm" aria-label="Close">×</button></form>
+    </div>
+    <div class="dialog-body">
+      <div>
+        <span class="metric-k">FRAME COUNT</span>
+        <div class="preset-pills" role="group" aria-label="Sequence frame count presets">
+          <button type="button" class="btn btn-surface btn-sm" data-seq-count="5">5</button>
+          <button type="button" class="btn btn-surface btn-sm" data-seq-count="10">10</button>
+          <button type="button" class="btn btn-surface btn-sm" data-seq-count="20">20</button>
+          <button type="button" class="btn btn-surface btn-sm" data-seq-count="50">50</button>
+        </div>
+      </div>
+      <div class="form-grid">
+        <label class="field"><span>Frames</span><input type="number" id="seq-count" min="1" max="200" value="10"></label>
+        <label class="field"><span>Camera</span>
+          <select id="seq-cam">
+            <option value="0" selected>Telephoto only</option>
+            <option value="1">Wide-Angle only</option>
+            <option value="dual">Both (Dual)</option>
+          </select>
+        </label>
+        <label class="field"><span>Exposure (s)</span><input type="number" id="seq-exp" min="0.1" max="120" step="0.5" value="10.0"></label>
+        <label class="field"><span>Gain</span><input type="number" id="seq-gain" min="0" max="400" step="10" value="80"></label>
+        <label class="field"><span>Dither every N</span><input type="number" id="seq-dither-every" min="0" max="50" value="3"></label>
+        <label class="field"><span>Autofocus every N</span><input type="number" id="seq-af-every" min="0" max="50" value="0"></label>
+      </div>
+      <label class="field"><span>Filter (auto-switches before start)</span>
+        <select id="seq-filter"><option value="-1" selected>Keep current filter</option></select>
+      </label>
+      <div id="seq-eta-preview" class="seq-eta mono">Estimated total: ~1m 58s</div>
+      <div class="btn-row">
+        <button type="button" id="btn-seq-start" class="btn btn-primary btn-grow">Start Sequence</button>
+        <form method="dialog"><button type="submit" class="btn btn-surface">Cancel</button></form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native Sheet: File Preview Lightbox -->
+  <dialog id="file-preview-dialog" closedby="any" aria-labelledby="file-preview-title">
+    <div class="dialog-header">
+      <h1 id="file-preview-title">Saved Capture</h1>
+      <form method="dialog"><button type="submit" class="icon-btn icon-btn-sm" aria-label="Close">×</button></form>
+    </div>
+    <div class="dialog-body">
+      <img id="file-preview-img" class="file-preview-img" alt="Saved capture preview" hidden>
+      <div id="file-preview-meta" class="mono muted" style="font-size:0.78rem"></div>
+      <div class="btn-row">
+        <a id="btn-file-download" class="btn btn-primary btn-grow" href="#" download>Download</a>
+        <button type="button" id="btn-file-delete" class="btn btn-danger">Delete</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

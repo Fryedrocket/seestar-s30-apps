@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#03060c">
+  <title>S30 Pro Sky</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="sky-app">
+    <canvas id="sky-canvas" aria-label="Interactive planetarium star map"></canvas>
+
+    <!-- Slim Floating Glass Top Bar -->
+    <header class="hud-top">
+      <button type="button" id="btn-connect" class="hud-pill conn-pill" aria-label="Connect telescope">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="conn-label">Connect</span>
+      </button>
+
+      <div class="hud-top-right">
+        <button type="button" id="btn-search" class="hud-icon-btn" aria-label="Search targets" title="Search">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        </button>
+        <button type="button" id="btn-layers" class="hud-icon-btn" aria-label="Map layers" title="Layers">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></svg>
+        </button>
+        <button type="button" id="btn-night" class="hud-icon-btn" aria-pressed="false" aria-label="Toggle red night-vision" title="Night Vision">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+        </button>
+        <button type="button" id="btn-camera-app" class="hud-pill accent-pill" aria-label="Open S30 Pro Alpaca camera app">Camera ↗</button>
+      </div>
+    </header>
+
+    <!-- AR Active Indicator Pill -->
+    <div id="ar-banner" class="ar-pill" hidden>
+      <span class="ar-dot" aria-hidden="true"></span>
+      <span>AR Point-to-Sky Active</span>
+      <button type="button" id="btn-ar-exit" class="ar-exit">Off</button>
+    </div>
+
+    <!-- Subtle Floating Status / Toast -->
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <!-- Floating Right-Side Instrument Rail -->
+    <nav class="hud-rail" aria-label="Sky tools">
+      <button type="button" id="btn-ar" class="hud-icon-btn" aria-pressed="false" aria-label="Toggle AR compass pointing" title="Point to Sky (AR)">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2.2 5.3-5.3 2.2 2.2-5.3 5.3-2.2Z"/></svg>
+      </button>
+      <button type="button" id="btn-mosaic" class="hud-icon-btn" aria-pressed="false" aria-label="Open mosaic framing planner" title="Mosaic Planner">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
+      </button>
+      <button type="button" id="btn-center-scope" class="hud-icon-btn" aria-label="Center on telescope" title="Center on Scope">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="6"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></svg>
+      </button>
+      <button type="button" id="btn-zoom-in" class="hud-icon-btn" aria-label="Zoom in" title="Zoom In">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 6v12M6 12h12"/></svg>
+      </button>
+      <button type="button" id="btn-zoom-out" class="hud-icon-btn" aria-label="Zoom out" title="Zoom Out">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 12h12"/></svg>
+      </button>
+    </nav>
+
+    <!-- Floating Bottom HUD Bar -->
+    <div class="hud-bottom">
+      <button type="button" id="btn-time" class="hud-pill mono" aria-label="Adjust sky time">
+        <span id="time-label">Now</span>
+      </button>
+
+      <div class="fov-badge mono" id="fov-label">FOV 76°</div>
+
+      <button type="button" id="btn-tonight" class="hud-pill" aria-label="Best targets tonight">
+        <span>Tonight</span>
+      </button>
+    </div>
+
+    <!-- Selected Object Bottom Sheet (with Mini Altitude Curve!) -->
+    <section id="object-card" class="object-card" hidden aria-label="Selected celestial object">
+      <div class="object-card-head">
+        <div>
+          <h2 id="obj-name">--</h2>
+          <p id="obj-meta" class="mono muted">--</p>
+        </div>
+        <button type="button" id="btn-obj-close" class="hud-icon-btn small" aria-label="Close">×</button>
+      </div>
+      <div class="object-badges">
+        <span id="obj-alt-badge" class="badge">--</span>
+        <span id="obj-moon-sep" class="badge badge-dim" hidden>--</span>
+        <span id="obj-coords" class="mono muted">--</span>
+      </div>
+
+      <!-- Tonight's Altitude Visibility Curve -->
+      <div class="alt-curve-wrap">
+        <canvas id="alt-curve-canvas" width="460" height="72" aria-label="Tonight altitude curve"></canvas>
+        <div class="alt-curve-times mono muted" id="obj-rts">--</div>
+      </div>
+
+      <div class="object-actions">
+        <button type="button" id="btn-obj-goto" class="btn btn-primary btn-grow">GoTo</button>
+        <button type="button" id="btn-obj-shoot" class="btn btn-surface btn-grow">GoTo &amp; Shoot</button>
+        <button type="button" id="btn-obj-sync" class="btn btn-surface">Sync</button>
+        <button type="button" id="btn-obj-center" class="btn btn-ghost">Center</button>
+        <button type="button" id="btn-obj-stop" class="btn btn-danger" hidden>Stop</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Search / Best Tonight Sheet -->
+  <dialog id="search-dialog" closedby="any" aria-labelledby="search-title">
+    <div class="dlg-head">
+      <h1 id="search-title">Find Target</h1>
+      <form method="dialog"><button type="submit" class="hud-icon-btn small" aria-label="Close">×</button></form>
+    </div>
+    <div class="dlg-body">
+      <input type="search" id="search-input" placeholder="Search M42, Orion, Andromeda, Jupiter…" autofocus>
+      <div class="filter-chips" role="group" aria-label="Filter objects">
+        <button type="button" class="chip" data-cat="up" aria-pressed="true">Up Now</button>
+        <button type="button" class="chip" data-cat="all" aria-pressed="false">All</button>
+        <button type="button" class="chip" data-cat="Nebula" aria-pressed="false">Nebulae</button>
+        <button type="button" class="chip" data-cat="Galaxy" aria-pressed="false">Galaxies</button>
+        <button type="button" class="chip" data-cat="Cluster" aria-pressed="false">Clusters</button>
+        <button type="button" class="chip" data-cat="Planet" aria-pressed="false">Planets</button>
+        <button type="button" class="chip" data-cat="Star" aria-pressed="false">Stars</button>
+      </div>
+      <div id="search-results" class="search-list"></div>
+    </div>
+  </dialog>
+
+  <!-- Mosaic Framing Planner Sheet -->
+  <dialog id="mosaic-dialog" closedby="any" aria-labelledby="mosaic-title">
+    <div class="dlg-head">
+      <h1 id="mosaic-title">Mosaic Planner (4.6°×2.6°)</h1>
+      <form method="dialog"><button type="submit" class="hud-icon-btn small" aria-label="Close">×</button></form>
+    </div>
+    <div class="dlg-body">
+      <p class="muted" style="margin:0;font-size:0.8rem">Overlay a multi-panel S30 Pro telephoto grid centered on the selected target (or sky center).</p>
+      <div class="filter-chips" role="group" aria-label="Mosaic grid size">
+        <button type="button" class="chip" data-mos="1x1" aria-pressed="true">Off</button>
+        <button type="button" class="chip" data-mos="2x1" aria-pressed="false">2×1</button>
+        <button type="button" class="chip" data-mos="1x2" aria-pressed="false">1×2</button>
+        <button type="button" class="chip" data-mos="2x2" aria-pressed="false">2×2</button>
+        <button type="button" class="chip" data-mos="3x3" aria-pressed="false">3×3</button>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span>Overlap (<output id="out-mos-overlap" class="mono">20%</output>)</span>
+          <input type="range" id="mos-overlap" min="10" max="35" step="5" value="20">
+        </label>
+        <label class="field">
+          <span>Rotation (<output id="out-mos-rot" class="mono">0°</output>)</span>
+          <input type="range" id="mos-rot" min="0" max="180" step="5" value="0">
+        </label>
+      </div>
+      <div id="mosaic-summary" class="mono muted" style="font-size:0.78rem">Select a grid size to generate panel coordinates.</div>
+      <div id="mosaic-panels" class="search-list"></div>
+    </div>
+  </dialog>
+
+  <!-- Layers Sheet -->
+  <dialog id="layers-dialog" closedby="any" aria-labelledby="layers-title">
+    <div class="dlg-head">
+      <h1 id="layers-title">Sky Layers</h1>
+      <form method="dialog"><button type="submit" class="hud-icon-btn small" aria-label="Close">×</button></form>
+    </div>
+    <div class="dlg-body">
+      <label class="toggle-row"><span>Constellation Lines</span><input type="checkbox" id="opt-constellations" checked></label>
+      <label class="toggle-row"><span>Deep-Sky Objects (M1–M110 + NGC)</span><input type="checkbox" id="opt-dsos" checked></label>
+      <label class="toggle-row"><span>Milky Way Band</span><input type="checkbox" id="opt-milkyway" checked></label>
+      <label class="toggle-row"><span>Alt/Az Horizon Grid</span><input type="checkbox" id="opt-grid" checked></label>
+      <label class="toggle-row"><span>Ecliptic Path</span><input type="checkbox" id="opt-ecliptic" checked></label>
+      <label class="toggle-row"><span>Telrad Aiming Circles (0.5°/2°/4°)</span><input type="checkbox" id="opt-telrad"></label>
+      <label class="toggle-row"><span>S30 Pro FOV Boxes (4.6° &amp; 63°)</span><input type="checkbox" id="opt-fov" checked></label>
+      <label class="toggle-row"><span>Lock View on Telescope</span><input type="checkbox" id="opt-lock"></label>
+    </div>
+  </dialog>
+
+  <!-- Time Scrubber Sheet -->
+  <dialog id="time-dialog" closedby="any" aria-labelledby="time-title">
+    <div class="dlg-head">
+      <h1 id="time-title">Sky Time</h1>
+      <form method="dialog"><button type="submit" class="hud-icon-btn small" aria-label="Close">×</button></form>
+    </div>
+    <div class="dlg-body">
+      <div class="time-readout mono" id="time-readout">Live</div>
+      <label class="field">
+        <span>Preview offset (hours from now)</span>
+        <input type="range" id="time-slider" min="-12" max="12" step="0.25" value="0">
+      </label>
+      <div class="btn-row">
+        <button type="button" class="btn btn-surface" data-toff="-2">−2h</button>
+        <button type="button" class="btn btn-primary btn-grow" id="btn-time-now">Back to Now</button>
+        <button type="button" class="btn btn-surface" data-toff="2">+2h</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Connect Sheet -->
+  <dialog id="connect-dialog" closedby="any" aria-labelledby="connect-title">
+    <div class="dlg-head">
+      <h1 id="connect-title">Telescope Link</h1>
+      <form method="dialog"><button type="submit" class="hud-icon-btn small" aria-label="Close">×</button></form>
+    </div>
+    <div class="dlg-body">
+      <div class="row-between">
+        <strong>Nearby Seestar S30 Pro</strong>
+        <button type="button" id="btn-scan" class="btn btn-primary btn-sm">Scan</button>
+      </div>
+      <div id="disc-list" class="search-list">
+        <p class="muted" style="margin:0;font-size:0.82rem">Opens seamlessly linked when launched from <strong>S30 Pro Alpaca</strong>, or tap Scan.</p>
+      </div>
+
+      <details class="nested">
+        <summary>Manual IP &amp; Observer Location</summary>
+        <div class="form-grid">
+          <label class="field"><span>Host / IP</span><input type="text" id="in-host" placeholder="192.168.1.42"></label>
+          <label class="field"><span>Port</span><input type="number" id="in-port" value="32323"></label>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-manual-conn" class="btn btn-primary btn-grow">Connect</button>
+          <button type="button" id="btn-disc" class="btn btn-danger" hidden>Disconnect</button>
+        </div>
+        <div class="form-grid" style="margin-top:0.65rem">
+          <label class="field"><span>Latitude (°)</span><input type="number" id="in-lat" step="0.01" value="37.77"></label>
+          <label class="field"><span>Longitude (°)</span><input type="number" id="in-lon" step="0.01" value="-122.42"></label>
+        </div>
+        <button type="button" id="btn-save-loc" class="btn btn-surface btn-block" style="margin-top:0.5rem">Update Sky Location</button>
+      </details>
+
+      <div id="mount-quick" class="mount-quick" hidden>
+        <button type="button" id="btn-track" class="btn btn-surface btn-grow">Track</button>
+        <button type="button" id="btn-stop" class="btn btn-danger">Stop Slew</button>
+      </div>
+
+      <details class="nested" id="sky-update-details">
+        <summary>App Updates · <span id="sky-update-badge" class="mono">v2.1.0</span></summary>
+        <p id="sky-update-status" class="muted" style="margin:0.3rem 0 0.5rem;font-size:0.8rem">Pull updates directly from GitHub Releases (SHA-256 verified).</p>
+        <div id="sky-update-progress-wrap" class="update-progress-wrap" hidden>
+          <div class="update-bar"><div id="sky-update-progress-fill" style="inline-size:0%"></div></div>
+          <div class="row-between mono muted" style="font-size:0.72rem;margin-top:0.2rem">
+            <span id="sky-update-progress-label">Downloading…</span>
+            <span id="sky-update-progress-pct">0%</span>
+          </div>
+        </div>
+        <p id="sky-update-notes" class="muted" style="margin:0 0 0.5rem;font-size:0.75rem;white-space:pre-line" hidden></p>
+        <div class="btn-row">
+          <button type="button" id="btn-sky-update-check" class="btn btn-surface btn-grow">Check</button>
+          <button type="button" id="btn-sky-update-install" class="btn btn-primary btn-grow" hidden>Install Update</button>
+          <button type="button" id="btn-sky-update-releases" class="btn btn-surface">GitHub ↗</button>
+        </div>
+      </details>
+    </div>
+  </dialog>
+
+  <script src="sky-math.js"></script>
+  <script src="sky-catalog.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,955 @@
+package com.seestar.s30pro.alpaca
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.util.ArrayDeque
+import java.util.Collections
+import java.util.Date
+import java.util.Locale
+import java.util.Random
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+const val ALPACA_DISCOVERY_PORT = 32227
+const val ALPACA_DISCOVERY_MSG = "alpacadiscovery1"
+
+class AlpacaException(
+    message: String,
+    val errorNumber: Int = -1,
+    val statusCode: Int = 0
+) : RuntimeException(message)
+
+fun classifyOpticalChannel(name: String, index: Int): String {
+    val hay = name.lowercase(Locale.ROOT)
+    if (listOf("wide", "imx586", "6mm", "63", "广角").any { hay.contains(it) }) return "wide"
+    if (listOf("tele", "imx585", "160mm", "main", "长焦").any { hay.contains(it) }) return "telephoto"
+    return if (index == 1) "wide" else "telephoto"
+}
+
+private fun urlEncode(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+const val SEESTAR_ALPACA_PORT = 32323
+const val SEESTAR_ALP_BRIDGE_PORT = 5555
+const val STANDARD_ALPACA_PORT = 11111
+const val SEESTAR_NATIVE_RPC_PORT = 4700
+
+private val ALPACA_SWEEP_PORTS = intArrayOf(SEESTAR_ALPACA_PORT, SEESTAR_ALP_BRIDGE_PORT, STANDARD_ALPACA_PORT)
+
+/** Returns the active Wi-Fi Network if present so traffic stays on Wi-Fi even without internet (e.g. Seestar AP mode). */
+@Suppress("DEPRECATION")
+fun findWifiNetwork(context: Context?): Network? {
+    val cm = context?.applicationContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return null
+    return try {
+        cm.allNetworks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        }
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+private fun isLoopbackHost(host: String): Boolean =
+    host == "127.0.0.1" || host.equals("localhost", ignoreCase = true)
+
+private fun openHttpConnection(url: URL, wifiNetwork: Network?): HttpURLConnection {
+    val host = url.host ?: ""
+    return if (wifiNetwork != null && !isLoopbackHost(host)) {
+        try {
+            wifiNetwork.openConnection(url) as HttpURLConnection
+        } catch (_: Throwable) {
+            url.openConnection() as HttpURLConnection
+        }
+    } else {
+        url.openConnection() as HttpURLConnection
+    }
+}
+
+private fun isTcpPortOpen(host: String, port: Int, timeoutMs: Int, wifiNetwork: Network?): Boolean {
+    val sock = if (wifiNetwork != null && !isLoopbackHost(host)) {
+        try {
+            wifiNetwork.socketFactory.createSocket()
+        } catch (_: Throwable) {
+            Socket()
+        }
+    } else {
+        Socket()
+    }
+    return try {
+        sock.connect(InetSocketAddress(host, port), timeoutMs)
+        true
+    } catch (_: Throwable) {
+        false
+    } finally {
+        try { sock.close() } catch (_: Throwable) {}
+    }
+}
+
+private fun detectLocalIpv4Addresses(): List<Inet4Address> {
+    val list = ArrayList<Inet4Address>()
+    try {
+        val ifaces = NetworkInterface.getNetworkInterfaces()
+        while (ifaces != null && ifaces.hasMoreElements()) {
+            val iface = ifaces.nextElement()
+            if (!iface.isUp || iface.isLoopback) continue
+            for (ia in iface.interfaceAddresses) {
+                val addr = ia.address
+                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    list.add(addr)
+                }
+            }
+        }
+    } catch (_: Throwable) {
+    }
+    return list
+}
+
+data class DiscoveryReport(
+    val servers: List<JSONObject>,
+    val seestarWithoutAlpaca: List<String>,
+    val diagnostics: JSONObject
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("servers", JSONArray(servers))
+        put("seestarWithoutAlpaca", JSONArray(seestarWithoutAlpaca))
+        put("diagnostics", diagnostics)
+    }
+}
+
+private fun resolveIpv4(host: String, wifiNetwork: Network?): String? {
+    val trimmed = host.trim()
+    if (trimmed.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))) return trimmed
+    return try {
+        val addrs = if (wifiNetwork != null) wifiNetwork.getAllByName(trimmed) else InetAddress.getAllByName(trimmed)
+        addrs.firstOrNull { it is Inet4Address }?.hostAddress
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+private fun serverFingerprint(info: JSONObject): String {
+    val devs = info.optJSONArray("devices") ?: return ""
+    val ids = ArrayList<String>()
+    for (i in 0 until devs.length()) {
+        val d = devs.getJSONObject(i)
+        val uid = d.optString("UniqueID", "").trim()
+        val key = if (uid.isNotEmpty()) uid else "${d.optString("DeviceType")}:${d.optInt("DeviceNumber")}:${d.optString("DeviceName")}"
+        ids.add(key)
+    }
+    ids.sort()
+    return ids.joinToString("|")
+}
+
+private fun isIpLiteral(host: String): Boolean =
+    host.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))
+
+fun discoverAlpacaServers(
+    context: Context?,
+    timeoutMs: Int = 1400,
+    lastHost: String? = null,
+    lastPort: Int = SEESTAR_ALPACA_PORT
+): DiscoveryReport {
+    val tStart = System.currentTimeMillis()
+    val foundEndpoints = Collections.newSetFromMap(ConcurrentHashMap<Pair<String, Int>, Boolean>())
+    val seestarRpcOnly = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    val steps = JSONArray()
+
+    val wifiNet = findWifiNetwork(context)
+    val localIps = detectLocalIpv4Addresses()
+    val localIpStrings = localIps.mapNotNull { it.hostAddress }
+    val subnets = LinkedHashSet<String>()
+    for (ip in localIpStrings) {
+        val parts = ip.split('.')
+        if (parts.size == 4) subnets.add("${parts[0]}.${parts[1]}.${parts[2]}")
+    }
+
+    val wifi = context?.applicationContext?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    val lock = try {
+        wifi?.createMulticastLock("s30pro-alpaca-discovery")?.apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    // ---- Stage 1: Standard UDP 32227 Alpaca discovery broadcast ----
+    var udpHits = 0
+    val udpTargets = LinkedHashSet<InetAddress>()
+    try {
+        udpTargets.add(InetAddress.getByName("255.255.255.255"))
+        val ifaces = NetworkInterface.getNetworkInterfaces()
+        while (ifaces != null && ifaces.hasMoreElements()) {
+            val iface = ifaces.nextElement()
+            if (!iface.isUp || iface.isLoopback) continue
+            for (ia in iface.interfaceAddresses) {
+                ia.broadcast?.let { udpTargets.add(it) }
+            }
+        }
+    } catch (_: Throwable) {
+    }
+
+    val udpSock = DatagramSocket()
+    try {
+        try { wifiNet?.bindSocket(udpSock) } catch (_: Throwable) {}
+        udpSock.broadcast = true
+        udpSock.soTimeout = 180
+        val msgBytes = ALPACA_DISCOVERY_MSG.toByteArray(Charsets.US_ASCII)
+        val buf = ByteArray(4096)
+
+        val rounds = 2
+        val perRoundMs = maxOf(450, timeoutMs / rounds)
+        for (round in 0 until rounds) {
+            for (addr in udpTargets) {
+                try {
+                    udpSock.send(DatagramPacket(msgBytes, msgBytes.size, addr, ALPACA_DISCOVERY_PORT))
+                } catch (_: Throwable) {
+                }
+            }
+            val deadline = System.currentTimeMillis() + perRoundMs
+            while (System.currentTimeMillis() < deadline) {
+                val pkt = DatagramPacket(buf, buf.size)
+                try {
+                    udpSock.receive(pkt)
+                    val txt = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                    val obj = JSONObject(txt)
+                    val port = obj.optInt("AlpacaPort", -1)
+                    val ip = pkt.address?.hostAddress
+                    if (ip != null && port in 1..65535) {
+                        if (foundEndpoints.add(ip to port)) udpHits++
+                    }
+                } catch (_: SocketTimeoutException) {
+                    // Keep listening until round deadline
+                } catch (_: Throwable) {
+                }
+            }
+            if (udpHits > 0) break // Fast path: stop as soon as UDP locates the scope
+        }
+    } catch (_: Throwable) {
+    } finally {
+        udpSock.close()
+        try {
+            if (lock?.isHeld == true) lock.release()
+        } catch (_: Throwable) {
+        }
+    }
+    steps.put("UDP 32227: $udpHits found")
+
+    // ---- Stage 2: Direct probes only if UDP found nothing ----
+    if (foundEndpoints.isEmpty()) {
+        val directTargets = LinkedHashSet<Pair<String, Int>>()
+        if (!lastHost.isNullOrBlank()) {
+            directTargets.add(lastHost.trim() to lastPort)
+        }
+        directTargets.add("10.0.0.1" to SEESTAR_ALPACA_PORT)
+        directTargets.add("seestar.local" to SEESTAR_ALPACA_PORT)
+
+        var directHits = 0
+        val directPool = Executors.newFixedThreadPool(minOf(6, maxOf(1, directTargets.size)))
+        try {
+            for ((rawHost, port) in directTargets) {
+                directPool.execute {
+                    val targetNet = if (isLoopbackHost(rawHost)) null else wifiNet
+                    val resolvedIp = resolveIpv4(rawHost, targetNet) ?: rawHost
+                    if (isTcpPortOpen(resolvedIp, port, 450, targetNet)) {
+                        if (foundEndpoints.add(resolvedIp to port)) directHits++
+                    }
+                }
+            }
+            for (rawHost in listOf("10.0.0.1", "seestar.local")) {
+                directPool.execute {
+                    val resolvedIp = resolveIpv4(rawHost, wifiNet) ?: rawHost
+                    if (isTcpPortOpen(resolvedIp, SEESTAR_NATIVE_RPC_PORT, 450, wifiNet)) {
+                        seestarRpcOnly.add(resolvedIp)
+                    }
+                }
+            }
+        } finally {
+            directPool.shutdown()
+            directPool.awaitTermination(2500, TimeUnit.MILLISECONDS)
+        }
+        steps.put("Direct probes (10.0.0.1, seestar.local): $directHits found")
+    } else {
+        steps.put("Direct probes: skipped (already found via UDP)")
+    }
+
+    // ---- Stage 3: /24 subnet sweep only if still nothing found ----
+    if (foundEndpoints.isEmpty()) {
+        var sweepHits = 0
+        if (subnets.isNotEmpty()) {
+            val sweepPool = Executors.newFixedThreadPool(48)
+            try {
+                for (prefix in subnets.take(2)) {
+                    for (octet in 1..254) {
+                        val ip = "$prefix.$octet"
+                        if (ip in localIpStrings) continue
+                        sweepPool.execute {
+                            for (port in ALPACA_SWEEP_PORTS) {
+                                if (isTcpPortOpen(ip, port, 200, wifiNet)) {
+                                    if (foundEndpoints.add(ip to port)) sweepHits++
+                                }
+                            }
+                            if (isTcpPortOpen(ip, SEESTAR_NATIVE_RPC_PORT, 160, wifiNet)) {
+                                seestarRpcOnly.add(ip)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                sweepPool.shutdown()
+                sweepPool.awaitTermination(5000, TimeUnit.MILLISECONDS)
+            }
+            steps.put("Subnet sweep (${subnets.joinToString(", ")}.x): $sweepHits found")
+        } else {
+            steps.put("Subnet sweep: skipped (no Wi-Fi IPv4)")
+        }
+    } else {
+        steps.put("Subnet sweep: skipped (fast scan)")
+    }
+
+    // Verify candidates and deduplicate by resolved IP:port and device UniqueID fingerprint
+    val verified = ArrayList<JSONObject>()
+    val verifiedHosts = HashSet<String>()
+    val seenByFingerprint = LinkedHashMap<String, JSONObject>()
+
+    val sortedCandidates = foundEndpoints.sortedWith(
+        compareBy<Pair<String, Int>>({ if (isIpLiteral(it.first)) 0 else 1 }, { it.first }, { it.second })
+    )
+    for ((ip, port) in sortedCandidates) {
+        val info = probeAlpacaServer(ip, port, timeoutMs = 2000, wifiNetwork = if (isLoopbackHost(ip)) null else wifiNet)
+        if (!info.optBoolean("reachable")) continue
+        val fp = serverFingerprint(info)
+        if (fp.isNotEmpty()) {
+            val existing = seenByFingerprint[fp]
+            if (existing != null) {
+                // Prefer literal IP over hostname
+                if (!isIpLiteral(existing.optString("host")) && isIpLiteral(ip)) {
+                    seenByFingerprint[fp] = info
+                }
+                continue
+            }
+            seenByFingerprint[fp] = info
+        } else {
+            verified.add(info)
+        }
+        verifiedHosts.add(ip)
+    }
+    verified.addAll(seenByFingerprint.values)
+
+    val rpcWithoutAlpaca = seestarRpcOnly
+        .filter { it !in verifiedHosts }
+        .sorted()
+
+    val elapsed = System.currentTimeMillis() - tStart
+    val diag = JSONObject().apply {
+        put("wifiConnected", wifiNet != null)
+        put("localIps", JSONArray(localIpStrings))
+        put("subnets", JSONArray(subnets.toList()))
+        put("steps", steps)
+        put("elapsedMs", elapsed)
+        put("seestarRpcDetected", rpcWithoutAlpaca.isNotEmpty())
+    }
+    return DiscoveryReport(verified, rpcWithoutAlpaca, diag)
+}
+
+fun probeAlpacaServer(
+    host: String,
+    port: Int,
+    timeoutMs: Int = 2500,
+    wifiNetwork: Network? = null
+): JSONObject {
+    val client = AlpacaClient(host, port, timeoutMs = timeoutMs, wifiNetwork = wifiNetwork)
+    val info = JSONObject().apply {
+        put("host", host)
+        put("port", port)
+        put("baseUrl", "http://$host:$port")
+        put("reachable", false)
+        put("apiVersions", JSONArray())
+        put("serverName", "Unknown Alpaca Server")
+        put("manufacturer", "")
+        put("manufacturerVersion", "")
+        put("location", "")
+        put("isSeestar", false)
+        put("devices", JSONArray())
+        put("error", JSONObject.NULL)
+    }
+    try {
+        val vers = client.rawGet("/management/apiversions")
+        info.put("apiVersions", vers.optJSONArray("Value") ?: JSONArray())
+        info.put("reachable", true)
+    } catch (e: Throwable) {
+        info.put("error", e.message ?: "Unreachable")
+        return info
+    }
+
+    try {
+        val desc = client.rawGet("/management/v1/description").optJSONObject("Value")
+        if (desc != null) {
+            info.put("serverName", desc.optString("ServerName", "Unknown Alpaca Server"))
+            info.put("manufacturer", desc.optString("Manufacturer", ""))
+            info.put("manufacturerVersion", desc.optString("ManufacturerVersion", ""))
+            info.put("location", desc.optString("Location", ""))
+        }
+    } catch (_: Throwable) {
+    }
+
+    try {
+        val devs = client.rawGet("/management/v1/configureddevices").optJSONArray("Value") ?: JSONArray()
+        info.put("devices", devs)
+        val hay = StringBuilder()
+            .append(info.optString("serverName")).append(' ')
+            .append(info.optString("manufacturer")).append(' ')
+        for (i in 0 until devs.length()) {
+            hay.append(devs.getJSONObject(i).optString("DeviceName")).append(' ')
+        }
+        val low = hay.toString().lowercase(Locale.ROOT)
+        info.put("isSeestar", listOf("seestar", "s30", "s50", "zwo").any { low.contains(it) })
+    } catch (_: Throwable) {
+    }
+    return info
+}
+
+class AlpacaClient(
+    val host: String,
+    val port: Int,
+    private val clientId: Int = 1000 + Random().nextInt(60000),
+    private val timeoutMs: Int = 5000,
+    private val maxLogs: Int = 150,
+    private val wifiNetwork: Network? = null
+) {
+    private val txSeq = AtomicInteger(0)
+    private val logLock = Any()
+    private val logs = ArrayDeque<JSONObject>()
+    private val tsFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    val baseUrl: String get() = "http://$host:$port"
+
+    fun getLogs(limit: Int = 80): JSONArray {
+        val arr = JSONArray()
+        synchronized(logLock) {
+            val list = logs.toList().asReversed()
+            for (i in 0 until minOf(limit, list.size)) {
+                arr.put(list[i])
+            }
+        }
+        return arr
+    }
+
+    fun clearLogs() = synchronized(logLock) { logs.clear() }
+
+    private fun recordLog(
+        method: String,
+        path: String,
+        status: Int,
+        latencyMs: Double,
+        clientTx: Int,
+        serverTx: Int?,
+        errNum: Int,
+        errMsg: String,
+        summary: String
+    ) {
+        val obj = JSONObject().apply {
+            put("ts", tsFmt.format(Date()))
+            put("method", method)
+            put("path", path)
+            put("status", status)
+            put("latencyMs", Math.round(latencyMs * 10.0) / 10.0)
+            put("clientTx", clientTx)
+            put("serverTx", serverTx ?: JSONObject.NULL)
+            put("errorNumber", errNum)
+            put("errorMessage", errMsg)
+            put("summary", summary)
+        }
+        synchronized(logLock) {
+            logs.addLast(obj)
+            while (logs.size > maxLogs) logs.removeFirst()
+        }
+    }
+
+    private fun summarize(v: Any?): String = when (v) {
+        null, JSONObject.NULL -> ""
+        is Double -> String.format(Locale.US, "%.4f", v)
+        is JSONArray -> "[${v.length()} items]"
+        is JSONObject -> "{${v.length()} keys}"
+        else -> v.toString().take(48)
+    }
+
+    fun rawGet(path: String, params: Map<String, Any>? = null, quiet: Boolean = false): JSONObject {
+        val tx = txSeq.incrementAndGet()
+        val qs = StringBuilder("ClientID=$clientId&ClientTransactionID=$tx")
+        params?.forEach { (k, v) ->
+            qs.append('&').append(urlEncode(k)).append('=').append(urlEncode(v.toString()))
+        }
+        val url = URL("$baseUrl$path?$qs")
+        val conn = openHttpConnection(url, wifiNetwork)
+        conn.requestMethod = "GET"
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
+        conn.setRequestProperty("Accept", "application/json")
+        val t0 = System.nanoTime()
+        try {
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val dtMs = (System.nanoTime() - t0) / 1_000_000.0
+            if (status !in 200..299) {
+                if (!quiet) recordLog("GET", path, status, dtMs, tx, null, -1, body.take(180), "")
+                throw AlpacaException("HTTP $status on GET $path", statusCode = status)
+            }
+            val data = JSONObject(body)
+            val errNum = data.optInt("ErrorNumber", 0)
+            val errMsg = data.optString("ErrorMessage", "")
+            val srvTx = if (data.has("ServerTransactionID")) data.optInt("ServerTransactionID") else null
+            if (!quiet) recordLog("GET", path, status, dtMs, tx, srvTx, errNum, errMsg, summarize(data.opt("Value")))
+            if (errNum != 0) throw AlpacaException("Alpaca Error $errNum: $errMsg", errNum, status)
+            return data
+        } catch (e: AlpacaException) {
+            throw e
+        } catch (e: Throwable) {
+            val dtMs = (System.nanoTime() - t0) / 1_000_000.0
+            if (!quiet) recordLog("GET", path, 0, dtMs, tx, null, -1, e.message ?: "Error", "")
+            throw AlpacaException("Connection error on GET $path: ${e.message}")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun rawPut(path: String, formParams: Map<String, Any>? = null): JSONObject {
+        val tx = txSeq.incrementAndGet()
+        val form = StringBuilder("ClientID=$clientId&ClientTransactionID=$tx")
+        formParams?.forEach { (k, v) ->
+            form.append('&').append(urlEncode(k)).append('=').append(urlEncode(v.toString()))
+        }
+        val payload = form.toString().toByteArray(Charsets.UTF_8)
+        val url = URL("$baseUrl$path")
+        val conn = openHttpConnection(url, wifiNetwork)
+        conn.requestMethod = "PUT"
+        conn.doOutput = true
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
+        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        conn.setRequestProperty("Accept", "application/json")
+        conn.setFixedLengthStreamingMode(payload.size)
+        val t0 = System.nanoTime()
+        try {
+            BufferedOutputStream(conn.outputStream).use { it.write(payload) }
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val dtMs = (System.nanoTime() - t0) / 1_000_000.0
+            if (status !in 200..299) {
+                recordLog("PUT", path, status, dtMs, tx, null, -1, body.take(180), "")
+                throw AlpacaException("HTTP $status on PUT $path", statusCode = status)
+            }
+            val data = JSONObject(body)
+            val errNum = data.optInt("ErrorNumber", 0)
+            val errMsg = data.optString("ErrorMessage", "")
+            val srvTx = if (data.has("ServerTransactionID")) data.optInt("ServerTransactionID") else null
+            val argSummary = formParams?.entries?.joinToString(", ") { "${it.key}=${it.value}" } ?: ""
+            recordLog("PUT", path, status, dtMs, tx, srvTx, errNum, errMsg, argSummary)
+            if (errNum != 0) throw AlpacaException("Alpaca Error $errNum: $errMsg", errNum, status)
+            return data
+        } catch (e: AlpacaException) {
+            throw e
+        } catch (e: Throwable) {
+            val dtMs = (System.nanoTime() - t0) / 1_000_000.0
+            recordLog("PUT", path, 0, dtMs, tx, null, -1, e.message ?: "Error", "")
+            throw AlpacaException("Connection error on PUT $path: ${e.message}")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun deviceGet(type: String, num: Int, member: String, params: Map<String, Any>? = null, quiet: Boolean = false): Any? {
+        return rawGet("/api/v1/${type.lowercase(Locale.ROOT)}/$num/${member.lowercase(Locale.ROOT)}", params, quiet).opt("Value")
+    }
+
+    fun devicePut(type: String, num: Int, member: String, formParams: Map<String, Any>? = null): Any? {
+        return rawPut("/api/v1/${type.lowercase(Locale.ROOT)}/$num/${member.lowercase(Locale.ROOT)}", formParams).opt("Value")
+    }
+
+    fun safeGet(type: String, num: Int, member: String, default: Any? = null): Any? = try {
+        deviceGet(type, num, member, quiet = true) ?: default
+    } catch (_: Throwable) {
+        default
+    }
+
+    private val bayerCache = ConcurrentHashMap<Int, String>()
+    private val bayerChecked = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
+
+    fun queryBayerPattern(deviceNum: Int, defaultSeestarGrbg: Boolean = false): String? {
+        if (bayerChecked.contains(deviceNum)) return bayerCache[deviceNum]
+        val sensorType = (safeGet("camera", deviceNum, "sensortype", null) as? Number)?.toInt()
+        val offX = (safeGet("camera", deviceNum, "bayeroffsetx", null) as? Number)?.toInt()
+        val offY = (safeGet("camera", deviceNum, "bayeroffsety", null) as? Number)?.toInt()
+        val detected = ImageMath.bayerPatternFromOffsets(offX, offY, sensorType)
+            ?: when {
+                sensorType == 0 -> null // Explicitly mono
+                sensorType == 2 -> "RGGB"
+                defaultSeestarGrbg -> "GRBG" // Real Seestar S30 Pro cameras output GRBG raw Bayer
+                else -> null
+            }
+        bayerChecked.add(deviceNum)
+        if (detected != null) bayerCache[deviceNum] = detected
+        return detected
+    }
+
+    private fun fetchCameraImageOnce(deviceNum: Int, acceptHeader: String, bayerHint: String?): DecodedImage {
+        val tx = txSeq.incrementAndGet()
+        val path = "/api/v1/camera/$deviceNum/imagearray"
+        val url = URL("$baseUrl$path?ClientID=$clientId&ClientTransactionID=$tx")
+        val conn = openHttpConnection(url, wifiNetwork)
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 15000
+        conn.readTimeout = 45000
+        conn.setRequestProperty("Accept", acceptHeader)
+        val t0 = System.nanoTime()
+        try {
+            val status = conn.responseCode
+            val ctype = (conn.contentType ?: "").lowercase(Locale.ROOT)
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val dtMs = (System.nanoTime() - t0) / 1_000_000.0
+            if (status !in 200..299) {
+                val errBody = String(raw, Charsets.UTF_8).take(180)
+                recordLog("GET", path, status, dtMs, tx, null, -1, errBody, "")
+                throw AlpacaException("HTTP $status on GET $path: $errBody", statusCode = status)
+            }
+            val wantsBinary = acceptHeader.contains("imagebytes") &&
+                (ctype.contains("imagebytes") || (raw.size >= 44 && raw[0] != '{'.code.toByte()))
+            if (wantsBinary) {
+                val img = FitsUtils.decodeImageBytes(raw, bayerHint)
+                recordLog("GET", path, status, dtMs, tx, null, 0, "", "imagebytes ${img.width}x${img.height}x${img.channels}${if (img.bayerPattern != null) " ${img.bayerPattern}" else ""}")
+                return img
+            }
+            val data = JSONObject(String(raw, Charsets.UTF_8))
+            val errNum = data.optInt("ErrorNumber", 0)
+            val errMsg = data.optString("ErrorMessage", "")
+            if (errNum != 0) {
+                recordLog("GET", path, status, dtMs, tx, null, errNum, errMsg, "")
+                throw AlpacaException("Alpaca Error $errNum: $errMsg", errNum, status)
+            }
+            val img = FitsUtils.decodeImageArrayJson(data, bayerHint)
+            recordLog("GET", path, status, dtMs, tx, null, 0, "", "imagearray ${img.width}x${img.height}x${img.channels}${if (img.bayerPattern != null) " ${img.bayerPattern}" else ""}")
+            return img
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun fetchCameraImage(deviceNum: Int, defaultSeestarGrbg: Boolean = false): DecodedImage {
+        val bayerHint = queryBayerPattern(deviceNum, defaultSeestarGrbg)
+        return try {
+            fetchCameraImageOnce(deviceNum, "application/imagebytes, application/json", bayerHint)
+        } catch (e: AlpacaException) {
+            if (e.statusCode == 406 || e.statusCode == 415) {
+                fetchCameraImageOnce(deviceNum, "application/json", bayerHint)
+            } else {
+                throw e
+            }
+        } catch (_: Throwable) {
+            // ImageBytes decode/header quirk — retry once using standard JSON imagearray
+            fetchCameraImageOnce(deviceNum, "application/json", bayerHint)
+        }
+    }
+}
+
+class SeestarSession {
+    @Volatile var client: AlpacaClient? = null
+    @Volatile var serverInfo: JSONObject = JSONObject()
+    @Volatile var connectedAt: String? = null
+    @Volatile var activeTelescope = 0
+    @Volatile var activeCamera = 0
+    @Volatile var activeFocuser = 0
+    @Volatile var activeFilterWheel = 0
+    @Volatile var activeSwitch = 0
+    val devicesByType = HashMap<String, MutableList<JSONObject>>()
+
+    init { resetDevices() }
+
+    private fun resetDevices() {
+        devicesByType.clear()
+        for (k in listOf("telescope", "camera", "focuser", "filterwheel", "switch")) {
+            devicesByType[k] = mutableListOf()
+        }
+    }
+
+    @Synchronized
+    fun attach(host: String, port: Int, context: Context? = null): JSONObject {
+        val wifiNet = if (isLoopbackHost(host)) null else findWifiNetwork(context)
+        val info = probeAlpacaServer(host, port, 3000, wifiNet)
+        if (!info.optBoolean("reachable")) {
+            throw AlpacaException("Could not reach ASCOM Alpaca server at $host:$port — ${info.optString("error")}")
+        }
+        resetDevices()
+        val rawDevs = info.optJSONArray("devices") ?: JSONArray()
+        for (i in 0 until rawDevs.length()) {
+            val d = rawDevs.getJSONObject(i)
+            val dtype = d.optString("DeviceType").lowercase(Locale.ROOT)
+            val dnum = d.optInt("DeviceNumber", 0)
+            val dname = d.optString("DeviceName", "$dtype $dnum")
+            val enriched = JSONObject().apply {
+                put("deviceType", dtype)
+                put("deviceNumber", dnum)
+                put("deviceName", dname)
+                put("uniqueId", d.optString("UniqueID", ""))
+                if (dtype == "camera" || dtype == "focuser") {
+                    put("channel", classifyOpticalChannel(dname, dnum))
+                } else {
+                    put("channel", JSONObject.NULL)
+                }
+            }
+            devicesByType.getOrPut(dtype) { mutableListOf() }.add(enriched)
+        }
+        devicesByType.values.forEach { list -> list.sortBy { it.optInt("deviceNumber") } }
+
+        client = AlpacaClient(host, port, wifiNetwork = wifiNet)
+        serverInfo = info
+        connectedAt = Instant.now().toString()
+        activeTelescope = devicesByType["telescope"]?.firstOrNull()?.optInt("deviceNumber") ?: 0
+        activeCamera = devicesByType["camera"]?.firstOrNull()?.optInt("deviceNumber") ?: 0
+        activeFocuser = devicesByType["focuser"]?.firstOrNull()?.optInt("deviceNumber") ?: 0
+        activeFilterWheel = devicesByType["filterwheel"]?.firstOrNull()?.optInt("deviceNumber") ?: 0
+        activeSwitch = devicesByType["switch"]?.firstOrNull()?.optInt("deviceNumber") ?: 0
+        return describe()
+    }
+
+    @Synchronized
+    fun detach() {
+        client = null
+        serverInfo = JSONObject()
+        connectedAt = null
+        resetDevices()
+    }
+
+    fun requireClient(): AlpacaClient = client ?: throw AlpacaException("Not connected to an ASCOM Alpaca server.")
+
+    fun connectAll(connected: Boolean): JSONObject {
+        val c = requireClient()
+        val res = JSONObject()
+        for ((dtype, list) in devicesByType) {
+            for (d in list) {
+                val num = d.optInt("deviceNumber")
+                try {
+                    c.devicePut(dtype, num, "connected", mapOf("Connected" to connected))
+                    res.put("$dtype:$num", JSONObject().put("ok", true))
+                } catch (e: Throwable) {
+                    res.put("$dtype:$num", JSONObject().put("ok", false).put("error", e.message))
+                }
+            }
+        }
+        return res
+    }
+
+    fun describe(): JSONObject {
+        val devsJson = JSONObject()
+        for ((k, v) in devicesByType) devsJson.put(k, JSONArray(v))
+        return JSONObject().apply {
+            put("attached", client != null)
+            put("connectedAt", connectedAt ?: JSONObject.NULL)
+            put("server", serverInfo)
+            put("devices", devsJson)
+            put("active", JSONObject().apply {
+                put("telescope", activeTelescope)
+                put("camera", activeCamera)
+                put("focuser", activeFocuser)
+                put("filterwheel", activeFilterWheel)
+                put("switch", activeSwitch)
+            })
+        }
+    }
+
+    fun isSeestar(): Boolean = serverInfo.optBoolean("isSeestar", false)
+
+    fun devicesSnapshot(type: String): List<JSONObject> = synchronized(this) {
+        devicesByType[type]?.toList() ?: emptyList()
+    }
+
+    fun snapshot(): JSONObject {
+        val c: AlpacaClient
+        val telList: List<JSONObject>
+        val camList: List<JSONObject>
+        val focList: List<JSONObject>
+        val fwList: List<JSONObject>
+        val swList: List<JSONObject>
+        val tNum: Int
+        val aCam: Int
+        val fNum: Int
+        val fwNum: Int
+        val swNum: Int
+        synchronized(this) {
+            c = client ?: return JSONObject().put("attached", false)
+            telList = devicesByType["telescope"]?.toList() ?: emptyList()
+            camList = devicesByType["camera"]?.toList() ?: emptyList()
+            focList = devicesByType["focuser"]?.toList() ?: emptyList()
+            fwList = devicesByType["filterwheel"]?.toList() ?: emptyList()
+            swList = devicesByType["switch"]?.toList() ?: emptyList()
+            tNum = activeTelescope
+            aCam = activeCamera
+            fNum = activeFocuser
+            fwNum = activeFilterWheel
+            swNum = activeSwitch
+        }
+
+        val snap = JSONObject().apply {
+            put("attached", true)
+            put("timestamp", Instant.now().toString())
+            put("siteElevationSupported", true)
+            put("active", JSONObject().apply {
+                put("telescope", tNum)
+                put("camera", aCam)
+                put("focuser", fNum)
+                put("filterwheel", fwNum)
+                put("switch", swNum)
+            })
+        }
+
+        if (telList.isNotEmpty()) {
+            val tConn = c.safeGet("telescope", tNum, "connected", false) == true
+            val td = JSONObject().apply {
+                put("deviceNumber", tNum)
+                put("name", c.safeGet("telescope", tNum, "name", "Telescope $tNum"))
+                put("connected", tConn)
+            }
+            if (tConn) {
+                td.put("ra", c.safeGet("telescope", tNum, "rightascension", 0.0))
+                td.put("dec", c.safeGet("telescope", tNum, "declination", 0.0))
+                td.put("alt", c.safeGet("telescope", tNum, "altitude", 0.0))
+                td.put("az", c.safeGet("telescope", tNum, "azimuth", 0.0))
+                td.put("tracking", c.safeGet("telescope", tNum, "tracking", false) == true)
+                td.put("slewing", c.safeGet("telescope", tNum, "slewing", false) == true)
+                td.put("atPark", c.safeGet("telescope", tNum, "atpark", false) == true)
+                td.put("siteLatitude", c.safeGet("telescope", tNum, "sitelatitude", JSONObject.NULL))
+                td.put("siteLongitude", c.safeGet("telescope", tNum, "sitelongitude", JSONObject.NULL))
+                try {
+                    td.put("siteElevation", c.deviceGet("telescope", tNum, "siteelevation", quiet = true))
+                } catch (_: AlpacaException) {
+                    td.put("siteElevation", JSONObject.NULL)
+                    snap.put("siteElevationSupported", false)
+                }
+            }
+            snap.put("telescope", td)
+        }
+
+        if (camList.isNotEmpty()) {
+            val camsMap = JSONObject()
+            for (camDev in camList) {
+                val cNum = camDev.optInt("deviceNumber", 0)
+                val cConn = c.safeGet("camera", cNum, "connected", false) == true
+                val cName = c.safeGet("camera", cNum, "name", camDev.optString("deviceName", "Camera $cNum")).toString()
+                val cd = JSONObject().apply {
+                    put("deviceNumber", cNum)
+                    put("name", cName)
+                    put("channel", classifyOpticalChannel(cName, cNum))
+                    put("connected", cConn)
+                }
+                if (cConn) {
+                    cd.put("cameraState", c.safeGet("camera", cNum, "camerastate", 0))
+                    cd.put("imageReady", c.safeGet("camera", cNum, "imageready", false) == true)
+                    cd.put("percentCompleted", c.safeGet("camera", cNum, "percentcompleted", 0))
+                    cd.put("cameraXSize", c.safeGet("camera", cNum, "cameraxsize", 3840))
+                    cd.put("cameraYSize", c.safeGet("camera", cNum, "cameraysize", 2160))
+                    cd.put("pixelSizeX", c.safeGet("camera", cNum, "pixelsizex", 2.9))
+                    cd.put("pixelSizeY", c.safeGet("camera", cNum, "pixelsizey", 2.9))
+                    cd.put("gain", c.safeGet("camera", cNum, "gain", JSONObject.NULL))
+                    cd.put("ccdTemperature", c.safeGet("camera", cNum, "ccdtemperature", JSONObject.NULL))
+                    cd.put("sensorName", c.safeGet("camera", cNum, "sensorname", ""))
+                    cd.put("lastExposureDuration", c.safeGet("camera", cNum, "lastexposureduration", JSONObject.NULL))
+                }
+                camsMap.put(cNum.toString(), cd)
+                if (cNum == aCam) {
+                    snap.put("camera", cd)
+                }
+            }
+            if (!snap.has("camera")) {
+                val firstKey = camsMap.keys().asSequence().firstOrNull()
+                if (firstKey != null) snap.put("camera", camsMap.getJSONObject(firstKey))
+            }
+            snap.put("cameras", camsMap)
+        }
+
+        if (focList.isNotEmpty()) {
+            val fConn = c.safeGet("focuser", fNum, "connected", false) == true
+            val fName = c.safeGet("focuser", fNum, "name", "Focuser $fNum").toString()
+            val fd = JSONObject().apply {
+                put("deviceNumber", fNum)
+                put("name", fName)
+                put("channel", classifyOpticalChannel(fName, fNum))
+                put("connected", fConn)
+            }
+            if (fConn) {
+                fd.put("position", c.safeGet("focuser", fNum, "position", 0))
+                fd.put("isMoving", c.safeGet("focuser", fNum, "ismoving", false) == true)
+                fd.put("maxStep", c.safeGet("focuser", fNum, "maxstep", 4000))
+                fd.put("temperature", c.safeGet("focuser", fNum, "temperature", JSONObject.NULL))
+            }
+            snap.put("focuser", fd)
+        }
+
+        if (fwList.isNotEmpty()) {
+            val fwConn = c.safeGet("filterwheel", fwNum, "connected", false) == true
+            val fwd = JSONObject().apply {
+                put("deviceNumber", fwNum)
+                put("name", c.safeGet("filterwheel", fwNum, "name", "Filter Wheel"))
+                put("connected", fwConn)
+            }
+            if (fwConn) {
+                fwd.put("position", c.safeGet("filterwheel", fwNum, "position", -1))
+                fwd.put("names", c.safeGet("filterwheel", fwNum, "names", JSONArray()))
+            }
+            snap.put("filterwheel", fwd)
+        }
+
+        val switchesArr = JSONArray()
+        if (swList.isNotEmpty()) {
+            val swConn = c.safeGet("switch", swNum, "connected", false) == true
+            if (swConn) {
+                val maxSw = (c.safeGet("switch", swNum, "maxswitch", 0) as? Number)?.toInt() ?: 0
+                for (idx in 0 until minOf(maxSw, 8)) {
+                    val sw = JSONObject().apply {
+                        put("id", idx)
+                        put("name", safeIdGet(c, swNum, "getswitchname", idx, "Switch $idx"))
+                        put("description", safeIdGet(c, swNum, "getswitchdescription", idx, ""))
+                        put("value", safeIdGet(c, swNum, "getswitchvalue", idx, 0.0))
+                        put("min", safeIdGet(c, swNum, "minswitchvalue", idx, 0.0))
+                        put("max", safeIdGet(c, swNum, "maxswitchvalue", idx, 1.0))
+                        put("step", safeIdGet(c, swNum, "switchstep", idx, 1.0))
+                        put("canWrite", safeIdGet(c, swNum, "canwrite", idx, true) == true)
+                        put("state", safeIdGet(c, swNum, "getswitch", idx, false) == true)
+                    }
+                    switchesArr.put(sw)
+                }
+            }
+        }
+        snap.put("switches", switchesArr)
+        return snap
+    }
+
+    private fun safeIdGet(c: AlpacaClient, num: Int, member: String, id: Int, default: Any): Any = try {
+        c.deviceGet("switch", num, member, mapOf("Id" to id), quiet = true) ?: default
+    } catch (_: Throwable) {
+        default
+    }
+}

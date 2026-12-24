@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer horizon ring -->
+    <path
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="3"
+        android:fillColor="#00000000"
+        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z" />
+    <!-- Cardinal ticks -->
+    <path
+        android:strokeColor="#7DD3FC"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,19 L54,28 M54,80 L54,89 M19,54 L28,54 M80,54 L89,54" />
+    <!-- Constellation lines -->
+    <path
+        android:strokeColor="#93C5FD"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M38,44 L50,52 L60,48 L70,38 M50,52 L44,68 M60,48 L66,64" />
+    <!-- Bright 4-point star -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M54,41 L56.6,51.4 L67,54 L56.6,56.6 L54,67 L51.4,56.6 L41,54 L51.4,51.4 Z" />
+    <!-- Secondary constellation stars -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M38,44 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M70,38 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+    <path
+        android:fillColor="#E0F2FE"
+        android:pathData="M44,68 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0" />
+    <path
+        android:fillColor="#7DD3FC"
+        android:pathData="M66,64 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
+</vector>

@@ -1,0 +1,19 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Keystores & secrets (never commit signing keys)
+*.jks
+*.keystore
+*.p12
+*.pepk
+
+# Logs & temporary files
+*.log
+*.tmp
+__pycache__/

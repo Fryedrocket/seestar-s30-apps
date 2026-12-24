@@ -1,0 +1,1807 @@
+/* Seestar S30 Pro — Independent Dual-Camera Cockpit (v3.0.0) */
+(() => {
+  "use strict";
+
+  const CATALOG = [
+    { name: "Orion Nebula", code: "M42", type: "Nebula", ra: 5.5881, dec: -5.3911 },
+    { name: "Andromeda Galaxy", code: "M31", type: "Galaxy", ra: 0.7123, dec: 41.2692 },
+    { name: "Pleiades", code: "M45", type: "Cluster", ra: 3.7903, dec: 24.1050 },
+    { name: "Horsehead Nebula", code: "IC 434", type: "Nebula", ra: 5.6833, dec: -2.45 },
+    { name: "Rosette Nebula", code: "NGC 2237", type: "Nebula", ra: 6.5333, dec: 4.95 },
+    { name: "Flame Nebula", code: "NGC 2024", type: "Nebula", ra: 5.6986, dec: -1.85 },
+    { name: "California Nebula", code: "NGC 1499", type: "Nebula", ra: 4.0533, dec: 36.42 },
+    { name: "Heart Nebula", code: "IC 1805", type: "Nebula", ra: 2.5450, dec: 61.45 },
+    { name: "Soul Nebula", code: "IC 1848", type: "Nebula", ra: 2.8533, dec: 60.40 },
+    { name: "Crab Nebula", code: "M1", type: "Nebula", ra: 5.5756, dec: 22.0144 },
+    { name: "North America", code: "NGC 7000", type: "Nebula", ra: 20.9883, dec: 44.33 },
+    { name: "Lagoon Nebula", code: "M8", type: "Nebula", ra: 18.0603, dec: -24.3867 },
+    { name: "Eagle Nebula", code: "M16", type: "Nebula", ra: 18.3133, dec: -13.8067 },
+    { name: "Ring Nebula", code: "M57", type: "Nebula", ra: 18.8931, dec: 33.0292 },
+    { name: "Dumbbell Nebula", code: "M27", type: "Nebula", ra: 19.9933, dec: 22.7211 },
+    { name: "Helix Nebula", code: "NGC 7293", type: "Nebula", ra: 22.4940, dec: -20.837 },
+    { name: "Triangulum Galaxy", code: "M33", type: "Galaxy", ra: 1.5642, dec: 30.6602 },
+    { name: "Bode's Galaxy", code: "M81", type: "Galaxy", ra: 9.9259, dec: 69.0653 },
+    { name: "Cigar Galaxy", code: "M82", type: "Galaxy", ra: 9.9312, dec: 69.6797 },
+    { name: "Whirlpool Galaxy", code: "M51", type: "Galaxy", ra: 13.4979, dec: 47.1952 },
+    { name: "Pinwheel Galaxy", code: "M101", type: "Galaxy", ra: 14.0535, dec: 54.3488 },
+    { name: "Double Cluster", code: "NGC 869", type: "Cluster", ra: 2.3167, dec: 57.133 },
+    { name: "Hercules Cluster", code: "M13", type: "Cluster", ra: 16.6950, dec: 36.4603 },
+    { name: "Vega", code: "α Lyr", type: "Star", ra: 18.6156, dec: 38.7837 },
+  ];
+
+  const CAM_STATES = ["Ready", "Waiting", "Exposing", "Reading", "Saving", "Error"];
+  const STF_PRESETS = {
+    linear: { black: 0.0, mid: 0.5, white: 1.0 },
+    mild: { black: 0.05, mid: 0.25, white: 0.92 },
+    deep: { black: 0.08, mid: 0.14, white: 0.78 },
+  };
+
+  function defaultCamState(id) {
+    return {
+      id,
+      // Independent per-camera exposure parameters!
+      exp: id === 1 ? 1.0 : 10.0,
+      gain: id === 1 ? 120 : 80,
+      bin: 1,
+      light: true,
+      loop: false,
+      loopScheduled: false,
+      exposing: false,
+      busy: false,
+      pct: 0,
+      // Frame & Live Stack
+      frameLoaded: false,
+      shownFrameSeq: 0,
+      pullSeq: 0,
+      lastErrorShown: "",
+      imageObj: null,
+      prevImageObj: null,
+      showPrev: false,
+      viewStack: false,
+      stack: { active: false, frameCount: 0, rejectedCount: 0, totalExposureSec: 0, lastShiftX: 0, lastShiftY: 0, hasStack: false, align: true, maxHfd: 0 },
+      // Stretch & Metadata
+      stf: { black: 0.0, mid: 0.25, white: 1.0 },
+      autoStf: { black: 0.0, mid: 0.25, white: 1.0 },
+      stats: null,
+      meta: null,
+    };
+  }
+
+  const state = {
+    attached: false,
+    hostLabel: "",
+    viewMode: "dual",
+    overlayMode: "off",
+    cfgCam: 0,
+    stackCam: 0,
+    devices: { telescope: [], camera: [], focuser: [], filterwheel: [], switch: [] },
+    active: { telescope: 0, camera: 0, focuser: 0, filterwheel: 0, switch: 0 },
+    latestStatus: null,
+    pollTimer: null,
+    polling: false,
+    cams: { 0: defaultCamState(0), 1: defaultCamState(1) },
+    af: null,
+    lastAfState: "idle",
+    stfDebounce: null,
+    toastTimer: null,
+    lastLogsRefresh: 0,
+    lastTargetAltRefresh: 0,
+    renderedFwSig: "",
+    renderedSwSig: "",
+    sessionFrames: [],
+    storageFiles: [],
+    storageFilter: "all",
+    activePreviewFile: null,
+    seq: {
+      active: false, paused: false, total: 10, done: 0, cam: "0", exp: 10.0, gain: 80,
+      ditherEvery: 3, afEvery: 0, filterSlot: -1, waitingAf: false,
+    },
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  // ---- Service Worker ----
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+  }
+
+  // ---- Utilities ----
+  function escapeHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function formatRA(h) {
+    if (typeof h !== "number" || !Number.isFinite(h)) return "--h --m";
+    const x = ((h % 24) + 24) % 24;
+    const hh = Math.floor(x);
+    const mm = Math.floor((x - hh) * 60);
+    return `${String(hh).padStart(2, "0")}h ${String(mm).padStart(2, "0")}m`;
+  }
+
+  function formatDec(deg) {
+    if (typeof deg !== "number" || !Number.isFinite(deg)) return "--°";
+    const sign = deg < 0 ? "−" : "+";
+    const a = Math.abs(deg);
+    const dd = Math.floor(a);
+    const mm = Math.floor((a - dd) * 60);
+    return `${sign}${String(dd).padStart(2, "0")}° ${String(mm).padStart(2, "0")}′`;
+  }
+
+  function fmtExp(sec) {
+    const n = Number(sec);
+    if (!Number.isFinite(n)) return "--";
+    return n < 1 ? `${n.toFixed(1)}s` : (Number.isInteger(n) ? `${n}s` : `${n.toFixed(1)}s`);
+  }
+
+  function fmtBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return "--";
+    if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(1)} GB`;
+    if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${bytes} B`;
+  }
+
+  function fmtDuration(sec) {
+    const s = Math.max(0, Math.round(sec));
+    const m = Math.floor(s / 60);
+    return m > 0 ? `${m}m ${s % 60}s` : `${s}s`;
+  }
+
+  function showToast(msg, isError = false) {
+    const bar = $("toast-bar");
+    $("toast-icon").textContent = isError ? "⚠" : "ℹ";
+    $("toast-text").textContent = msg;
+    bar.classList.toggle("is-error", isError);
+    bar.hidden = false;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { bar.hidden = true; }, isError ? 5800 : 3000);
+  }
+  $("toast-close").addEventListener("click", () => { $("toast-bar").hidden = true; });
+
+  async function apiGet(path) {
+    const res = await fetch(path, { cache: "no-store" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  async function apiPost(path, body = {}) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function isNightVision() {
+    return document.documentElement.dataset.theme === "night-vision";
+  }
+
+  function setNightVision(enabled) {
+    const btn = $("btn-night-vision");
+    if (enabled) {
+      document.documentElement.dataset.theme = "night-vision";
+      btn.setAttribute("aria-pressed", "true");
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#050101");
+    } else {
+      delete document.documentElement.dataset.theme;
+      btn.setAttribute("aria-pressed", "false");
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#04070d");
+    }
+    try { localStorage.setItem("s30pro-night-vision", enabled ? "1" : "0"); } catch {}
+    drawSkyChart(state.latestStatus?.telescope);
+    drawPreviewCanvas(0);
+    drawPreviewCanvas(1);
+    drawHistogram(state.cams[state.active.camera]?.stats?.histogram || []);
+    drawAfCurve(state.af);
+  }
+  $("btn-night-vision").addEventListener("click", () => setNightVision(!isNightVision()));
+
+  // ---- Native Dialog Light-Dismiss Fallback ----
+  const dialogs = [
+    "connect-dialog", "settings-dialog", "stack-dialog", "framing-dialog",
+    "filter-dialog", "seq-dialog", "file-preview-dialog"
+  ].map((id) => $(id)).filter(Boolean);
+
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    for (const dlg of dialogs) {
+      let downOut = false;
+      const out = (e) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      dlg.addEventListener("pointerdown", (e) => { downOut = out(e); });
+      dlg.addEventListener("pointerup", (e) => { if (downOut && out(e)) dlg.close(); });
+    }
+  }
+
+  // ---- Accessible 5-Tab Bar ----
+  const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+  const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+
+  function selectTab(tab) {
+    for (const t of tabs) {
+      const sel = t === tab;
+      t.setAttribute("aria-selected", String(sel));
+      t.tabIndex = sel ? 0 : -1;
+    }
+    const targetId = tab.dataset.panel;
+    for (const p of panels) {
+      if (p.id === targetId) p.removeAttribute("hidden");
+      else p.setAttribute("hidden", "until-found");
+    }
+    if (targetId === "panel-sky") { drawSkyChart(state.latestStatus?.telescope); renderCatalog(); }
+    if (targetId === "panel-focus") drawAfCurve(state.af);
+    if (targetId === "panel-files") refreshStorage();
+    if (targetId === "panel-more") refreshLogs();
+  }
+
+  for (let i = 0; i < tabs.length; i++) {
+    tabs[i].addEventListener("click", () => selectTab(tabs[i]));
+    tabs[i].addEventListener("keydown", (e) => {
+      let idx = null;
+      if (e.key === "ArrowRight") idx = (i + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") idx = (i - 1 + tabs.length) % tabs.length;
+      if (idx !== null) { e.preventDefault(); tabs[idx].focus(); selectTab(tabs[idx]); }
+    });
+  }
+  for (const p of panels) {
+    p.addEventListener("beforematch", () => {
+      const tab = tabs.find((t) => t.dataset.panel === p.id);
+      if (tab) selectTab(tab);
+    });
+  }
+
+  // ---- Quick Optics & Header ----
+  $("btn-open-connect").addEventListener("click", () => $("connect-dialog").showModal());
+  $("btn-empty-connect").addEventListener("click", () => $("connect-dialog").showModal());
+  $("btn-more-connect").addEventListener("click", () => $("connect-dialog").showModal());
+  $("btn-quick-filter").addEventListener("click", () => {
+    if (!state.attached) { $("connect-dialog").showModal(); return; }
+    $("filter-dialog").showModal();
+  });
+  $("btn-quick-af").addEventListener("click", () => {
+    selectTab($("tab-focus"));
+    if (state.attached && state.af?.state !== "running") startAutofocus();
+  });
+  $("btn-af-banner-view").addEventListener("click", () => selectTab($("tab-focus")));
+  $("btn-quick-dew").addEventListener("click", async () => {
+    const sw = state.latestStatus?.switches?.[0];
+    if (!state.attached || !sw) { $("connect-dialog").showModal(); return; }
+    try {
+      await apiPost("/api/switch/set", { id: sw.id, state: !sw.state });
+      showToast(sw.state ? "Dew heater off." : "Dew heater on.");
+      schedulePoll(150);
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  // ---- Independent Camera Settings Sheet ----
+  function syncCamStripLabels(id) {
+    const cs = state.cams[id];
+    $(`cam-exp-lbl-${id}`).textContent = fmtExp(cs.exp);
+    $(`cam-gain-lbl-${id}`).textContent = `G${cs.gain}`;
+    $(`btn-loop-${id}`).setAttribute("aria-pressed", String(cs.loop));
+    const stBtn = $(`btn-stack-${id}`);
+    stBtn.setAttribute("aria-pressed", String(cs.stack.active));
+    $(`lbl-stack-${id}`).textContent = cs.stack.active
+      ? `${cs.stack.frameCount}×`
+      : (cs.stack.hasStack ? `${cs.stack.frameCount}×` : "Stack");
+    const stBadge = $(`cam-stack-badge-${id}`);
+    stBadge.hidden = !cs.stack.hasStack;
+    if (cs.stack.hasStack) {
+      stBadge.textContent = `${cs.viewStack ? "STACK " : ""}${cs.stack.frameCount}×`;
+    }
+    const shut = $(`btn-shutter-${id}`);
+    const ring = $(`shutter-ring-${id}`);
+    shut.classList.toggle("is-exposing", cs.exposing);
+    shut.disabled = !state.attached || (state.af?.state === "running" && state.af.cameraNumber === id);
+    ring.classList.toggle("is-active", cs.exposing);
+    ring.style.setProperty("--prog", `${cs.exposing ? Math.max(6, Math.min(100, cs.pct)) : 0}%`);
+  }
+
+  function openCamSettings(camId) {
+    state.cfgCam = camId;
+    const cs = state.cams[camId];
+    $("settings-dialog-title").textContent = camId === 1 ? "Wide-Angle Settings (IMX586)" : "Telephoto Settings (IMX585)";
+    $("exp-duration").value = String(cs.exp);
+    $("exp-gain").value = String(cs.gain);
+    $("exp-bin").value = String(cs.bin);
+    $("exp-light").value = cs.light ? "true" : "false";
+    $("btn-preset-cloudwatch").hidden = camId !== 1;
+    $("settings-dialog").showModal();
+  }
+
+  function saveCfgFromModal() {
+    const cs = state.cams[state.cfgCam];
+    cs.exp = Math.max(0.01, Math.min(120, Number($("exp-duration").value || 1.0)));
+    cs.gain = Math.max(0, Math.min(400, Number($("exp-gain").value || 80)));
+    cs.bin = Number($("exp-bin").value || 1);
+    cs.light = $("exp-light").value === "true";
+    syncCamStripLabels(state.cfgCam);
+    persistCamPrefs();
+  }
+
+  function persistCamPrefs() {
+    try {
+      localStorage.setItem("s30pro-cam-prefs", JSON.stringify({
+        0: { exp: state.cams[0].exp, gain: state.cams[0].gain, bin: state.cams[0].bin },
+        1: { exp: state.cams[1].exp, gain: state.cams[1].gain, bin: state.cams[1].bin },
+      }));
+    } catch {}
+  }
+
+  for (const b of document.querySelectorAll("[data-cfg-cam]")) {
+    b.addEventListener("click", () => openCamSettings(Number(b.dataset.cfgCam)));
+  }
+  for (const b of document.querySelectorAll("[data-exp-preset]")) {
+    b.addEventListener("click", () => { $("exp-duration").value = b.dataset.expPreset; saveCfgFromModal(); });
+  }
+  for (const b of document.querySelectorAll("[data-gain-preset]")) {
+    b.addEventListener("click", () => { $("exp-gain").value = b.dataset.gainPreset; saveCfgFromModal(); });
+  }
+  for (const id of ["exp-duration", "exp-gain", "exp-bin", "exp-light"]) {
+    $(id).addEventListener("change", saveCfgFromModal);
+    $(id).addEventListener("input", saveCfgFromModal);
+  }
+  $("btn-preset-cloudwatch").addEventListener("click", () => {
+    const cs = state.cams[1];
+    cs.exp = 1.0; cs.gain = 120; cs.bin = 2; cs.light = true; cs.loop = true;
+    $("exp-duration").value = "1.0"; $("exp-gain").value = "120"; $("exp-bin").value = "2"; $("exp-light").value = "true";
+    syncCamStripLabels(1);
+    persistCamPrefs();
+    $("settings-dialog").close();
+    showToast("Wide-Angle Cloud-Watch active (1s · G120 · Loop)");
+    if (state.attached && !cs.exposing) triggerExposure(1);
+  });
+
+  // ---- Independent Loop, Shutter & Stack Buttons ----
+  for (const b of document.querySelectorAll("[data-loop-cam]")) {
+    b.addEventListener("click", () => {
+      const id = Number(b.dataset.loopCam);
+      const cs = state.cams[id];
+      cs.loop = !cs.loop;
+      syncCamStripLabels(id);
+      if (cs.loop) {
+        if (!state.attached) { $("connect-dialog").showModal(); return; }
+        showToast(`${id === 1 ? "Wide-Angle" : "Telephoto"} looping (${fmtExp(cs.exp)} · G${cs.gain})`);
+        if (!cs.exposing && !cs.busy) triggerExposure(id);
+      } else {
+        showToast(`${id === 1 ? "Wide-Angle" : "Telephoto"} loop stopped.`);
+      }
+    });
+  }
+
+  for (const b of document.querySelectorAll("[data-shutter-cam]")) {
+    b.addEventListener("click", () => {
+      const id = Number(b.dataset.shutterCam);
+      if (!state.attached) { $("connect-dialog").showModal(); return; }
+      if (state.cams[id].exposing) abortCamera(id);
+      else triggerExposure(id);
+    });
+  }
+
+  for (const b of document.querySelectorAll("[data-refresh-cam]")) {
+    b.addEventListener("click", () => pullFrame(Number(b.dataset.refreshCam), true));
+  }
+
+  $("btn-fire-both").addEventListener("click", () => {
+    if (!state.attached) { $("connect-dialog").showModal(); return; }
+    triggerExposure(0);
+    triggerExposure(1);
+  });
+
+  $("btn-stop-all").addEventListener("click", async () => {
+    state.seq.active = false; state.seq.paused = false; renderSeqBanner();
+    state.cams[0].loop = false; state.cams[1].loop = false;
+    syncCamStripLabels(0); syncCamStripLabels(1);
+    await Promise.allSettled([abortCamera(0), abortCamera(1)]);
+    showToast("All camera exposures stopped.");
+  });
+
+  async function triggerExposure(camNum) {
+    const id = Number(camNum);
+    const cs = state.cams[id];
+    try {
+      await apiPost("/api/camera/expose", {
+        deviceNumber: id,
+        duration: cs.exp,
+        gain: cs.gain,
+        bin: cs.bin,
+        light: cs.light,
+      });
+      cs.exposing = true;
+      syncCamStripLabels(id);
+      schedulePoll(160);
+    } catch (err) {
+      cs.loop = false;
+      syncCamStripLabels(id);
+      showToast(`${id === 1 ? "Wide" : "Tele"}: ${err.message}`, true);
+    }
+  }
+
+  async function abortCamera(camNum) {
+    const id = Number(camNum);
+    const cs = state.cams[id];
+    cs.loop = false;
+    cs.exposing = false;
+    syncCamStripLabels(id);
+    try { await apiPost("/api/camera/abort", { deviceNumber: id }); } catch {}
+    schedulePoll(150);
+  }
+
+  // ---- Live Stacker UI ----
+  function refreshStackDialog(id) {
+    const cs = state.cams[id];
+    const st = cs.stack;
+    $("stack-dialog-title").textContent = `Live Stack · ${id === 1 ? "Wide-Angle" : "Telephoto"}`;
+    $("stk-frames").textContent = `${st.frameCount || 0}×`;
+    $("stk-exp").textContent = fmtDuration(st.totalExposureSec || 0);
+    $("stk-rej").textContent = String(st.rejectedCount || 0);
+    $("stk-shift").textContent = `${st.lastShiftX || 0},${st.lastShiftY || 0}`;
+    $("btn-stk-toggle").textContent = st.active ? "Pause Live Stack" : "Start Live Stack";
+    $("btn-stk-view-mode").textContent = cs.viewStack ? "Show Single Frame" : "Show Stacked View";
+    $("btn-stk-fits").href = `/api/camera/stack.fits?cam=${id}&t=${Date.now()}`;
+  }
+
+  for (const b of document.querySelectorAll("[data-stack-cam]")) {
+    b.addEventListener("click", () => {
+      state.stackCam = Number(b.dataset.stackCam);
+      refreshStackDialog(state.stackCam);
+      $("stack-dialog").showModal();
+    });
+  }
+
+  $("btn-stk-toggle").addEventListener("click", async () => {
+    const id = state.stackCam;
+    const cs = state.cams[id];
+    try {
+      const st = cs.stack.active
+        ? await apiPost("/api/stack/stop", { cam: id })
+        : await apiPost("/api/stack/start", {
+            cam: id,
+            align: $("stk-align").checked,
+            maxHfd: Number($("stk-max-hfd").value || 0),
+          });
+      cs.stack = st;
+      if (st.active && st.hasStack) {
+        cs.viewStack = true;
+        loadPreviewPng(id, cs.stf, false);
+      }
+      syncCamStripLabels(id);
+      refreshStackDialog(id);
+      showToast(st.active ? `Live Stack started on ${id === 1 ? "Wide" : "Tele"}` : "Live Stack paused.");
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  $("btn-stk-clear").addEventListener("click", async () => {
+    const id = state.stackCam;
+    try {
+      state.cams[id].stack = await apiPost("/api/stack/clear", { cam: id });
+      state.cams[id].viewStack = false;
+      syncCamStripLabels(id);
+      refreshStackDialog(id);
+      loadPreviewPng(id, state.cams[id].stf, false).catch(() => {});
+      showToast("Stack cleared.");
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  $("btn-stk-view-mode").addEventListener("click", () => {
+    const id = state.stackCam;
+    const cs = state.cams[id];
+    if (!cs.stack.hasStack && !cs.viewStack) {
+      showToast("Stack at least 1 frame first.", true);
+      return;
+    }
+    cs.viewStack = !cs.viewStack;
+    syncCamStripLabels(id);
+    refreshStackDialog(id);
+    loadPreviewPng(id, cs.stf, false).catch(() => {});
+  });
+
+  $("btn-stk-png").addEventListener("click", () => {
+    const id = state.stackCam;
+    if (!state.cams[id].stack.hasStack) { showToast("No stacked frame yet.", true); return; }
+    const ch = id === 1 ? "wide" : "tele";
+    const cs = state.cams[id];
+    const url = `/api/camera/stack.png?cam=${id}&black=${cs.stf.black}&mid=${cs.stf.mid}&white=${cs.stf.white}&t=${Date.now()}`;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `seestar_s30pro_${ch}_stack_${cs.stack.frameCount}x_${Date.now()}.png`;
+    a.click();
+  });
+
+  // ---- Framing Assistant ----
+  $("btn-quick-frame").addEventListener("click", () => {
+    const tel = state.latestStatus?.telescope;
+    $("frame-pointing").textContent = tel?.connected ? `${tel.alt.toFixed(0)}° / ${tel.az.toFixed(0)}°` : "--";
+    $("framing-dialog").showModal();
+  });
+  $("btn-dlg-toggle-stretch").addEventListener("click", () => {
+    $("framing-dialog").close();
+    $("stretch-drawer").open = true;
+    $("stretch-drawer").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+  $("btn-frame-sky").addEventListener("click", () => { $("framing-dialog").close(); launchSkyApp(); });
+
+  for (const btn of document.querySelectorAll("[data-overlay-mode]")) {
+    btn.addEventListener("click", () => {
+      state.overlayMode = btn.dataset.overlayMode;
+      for (const b of document.querySelectorAll("[data-overlay-mode]")) b.setAttribute("aria-pressed", String(b === btn));
+      drawPreviewCanvas(0);
+      drawPreviewCanvas(1);
+    });
+  }
+  for (const pad of document.querySelectorAll(".frame-pad[data-axis]")) {
+    pad.addEventListener("click", async () => {
+      try {
+        await apiPost("/api/telescope/moveaxis", {
+          axis: Number(pad.dataset.axis),
+          rate: Number($("frame-slew-rate").value || 0.5) * Number(pad.dataset.sign),
+        });
+        schedulePoll(200);
+      } catch (err) { showToast(err.message, true); }
+    });
+  }
+  $("btn-frame-stop").addEventListener("click", () => apiPost("/api/telescope/abort").catch(() => {}));
+
+  // ---- Camera Layout & Preview ----
+  function setViewMode(mode) {
+    state.viewMode = mode === "tele" || mode === "wide" ? mode : "dual";
+    const isDual = state.viewMode === "dual";
+    if (state.viewMode === "tele") setActiveCamera(0);
+    if (state.viewMode === "wide") setActiveCamera(1);
+    const grid = $("preview-grid");
+    grid.classList.toggle("is-dual", isDual);
+    grid.classList.toggle("is-single", !isDual);
+    $("btn-mode-dual").setAttribute("aria-pressed", String(isDual));
+    $("btn-mode-tele").setAttribute("aria-pressed", String(state.viewMode === "tele"));
+    $("btn-mode-wide").setAttribute("aria-pressed", String(state.viewMode === "wide"));
+    try { localStorage.setItem("s30pro-view-mode", state.viewMode); } catch {}
+  }
+
+  function setActiveCamera(camNum) {
+    const id = Number(camNum) === 1 ? 1 : 0;
+    state.active.camera = id;
+    $("cam-pane-0").classList.toggle("is-active", id === 0);
+    $("cam-pane-1").classList.toggle("is-active", id === 1);
+    apiPost("/api/active", { camera: id }).catch(() => {});
+    syncActiveStfPanel();
+  }
+
+  $("btn-mode-dual").addEventListener("click", () => setViewMode("dual"));
+  $("btn-mode-tele").addEventListener("click", () => setViewMode("tele"));
+  $("btn-mode-wide").addEventListener("click", () => setViewMode("wide"));
+  for (const pane of document.querySelectorAll(".cam-pane[data-cam]")) {
+    pane.addEventListener("click", (e) => {
+      if (e.target.closest("button, a, input, select")) return;
+      setActiveCamera(Number(pane.dataset.cam));
+    });
+  }
+
+  function syncActiveStfPanel() {
+    const id = state.active.camera;
+    const cs = state.cams[id];
+    const lbl = id === 1 ? "Wide" : "Tele";
+    syncStfInputs(cs.stf);
+    if (cs.stats) {
+      drawHistogram(cs.stats.histogram);
+      $("drawer-summary-stats").textContent = `${lbl} · Med ${cs.stats.median}`;
+    } else {
+      drawHistogram([]);
+      $("drawer-summary-stats").textContent = lbl;
+    }
+    if (cs.meta) {
+      const bay = cs.meta.bayerPattern ? ` · ${cs.meta.bayerPattern}` : "";
+      $("cam-fmt").textContent = `${cs.meta.sourceFormat}${bay}`;
+    }
+  }
+
+  function syncStfInputs(stf) {
+    $("stf-black").value = stf.black; $("stf-mid").value = stf.mid; $("stf-white").value = stf.white;
+    $("out-black").textContent = stf.black.toFixed(2);
+    $("out-mid").textContent = stf.mid.toFixed(2);
+    $("out-white").textContent = stf.white.toFixed(2);
+  }
+
+  function formatFocusBadge(f) {
+    if (!f) return "";
+    if (typeof f.hfd === "number" && Number.isFinite(f.hfd)) return `HFD ${f.hfd.toFixed(1)} · ${f.starCount || 0}★`;
+    if (typeof f.sharpness === "number" && f.sharpness > 1) return `Sharp ${Math.round(f.sharpness)}`;
+    return "";
+  }
+
+  async function pullFrame(camNum, forceRefresh = false) {
+    if (!state.attached) return;
+    const id = Number(camNum);
+    const cs = state.cams[id];
+    const mySeq = ++cs.pullSeq;
+    try {
+      const statsRes = await apiGet(`/api/camera/stats?cam=${id}&refresh=${forceRefresh ? 1 : 0}`);
+      if (mySeq !== cs.pullSeq) return;
+      cs.stats = statsRes.stats;
+      cs.meta = statsRes.meta;
+      if (cs.meta?.frameSeq) cs.shownFrameSeq = Math.max(cs.shownFrameSeq, cs.meta.frameSeq);
+      const badge = $(`cam-metrics-${id}`);
+      const txt = formatFocusBadge(cs.stats?.focus);
+      badge.textContent = txt;
+      badge.hidden = !txt;
+      $(`btn-save-fits-${id}`).href = `/api/camera/image.fits?cam=${id}&t=${Date.now()}`;
+      cs.autoStf = { black: cs.stats.autoBlack, mid: cs.stats.autoMid, white: cs.stats.autoWhite };
+      cs.stf = { ...cs.autoStf };
+      if (id === state.active.camera) syncActiveStfPanel();
+      await loadPreviewPng(id, cs.stf, true);
+    } catch (err) {
+      if (mySeq === cs.pullSeq) showToast(`${id === 1 ? "Wide" : "Tele"}: ${err.message}`, true);
+    }
+  }
+
+  function loadPreviewPng(camNum, stf, isNewFrame = false) {
+    const id = Number(camNum);
+    const cs = state.cams[id];
+    const useStack = cs.viewStack && cs.stack.hasStack;
+    const ep = useStack ? "stack.png" : "image.png";
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        if (isNewFrame && !useStack && cs.imageObj && cs.imageObj !== img) {
+          cs.prevImageObj = cs.imageObj;
+          $(`btn-blink-${id}`).hidden = false;
+        }
+        cs.imageObj = img;
+        cs.showPrev = false;
+        $(`btn-blink-${id}`).setAttribute("aria-pressed", "false");
+        cs.frameLoaded = true;
+        $(`preview-empty-${id}`).hidden = true;
+        drawPreviewCanvas(id);
+        resolve();
+      };
+      img.onerror = () => reject(new Error(`Could not decode camera ${id} PNG`));
+      img.src = `/api/camera/${ep}?cam=${id}&black=${stf.black}&mid=${stf.mid}&white=${stf.white}&t=${Date.now()}`;
+    });
+  }
+
+  function drawPreviewCanvas(camNum) {
+    const id = Number(camNum);
+    const canvas = $(`preview-canvas-${id}`);
+    const cs = state.cams[id];
+    const srcImg = cs?.showPrev && cs?.prevImageObj ? cs.prevImageObj : cs?.imageObj;
+    if (!canvas || !srcImg) return;
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.filter = isNightVision() ? "grayscale(100%) sepia(100%) hue-rotate(-50deg) saturate(420%) brightness(0.75)" : "none";
+    ctx.drawImage(srcImg, 0, 0, w, h);
+    ctx.filter = "none";
+
+    if (cs.showPrev && cs.prevImageObj) {
+      ctx.save();
+      ctx.fillStyle = "rgba(245, 158, 11, 0.9)";
+      ctx.font = "700 18px ui-monospace, monospace";
+      ctx.fillText("PREV FRAME", 18, h - 54);
+      ctx.restore();
+    }
+
+    const mode = state.overlayMode;
+    if (mode !== "off") {
+      const cx = w / 2, cy = h / 2;
+      const night = isNightVision();
+      ctx.save();
+      ctx.strokeStyle = night ? "rgba(255,80,80,0.68)" : "rgba(56,189,248,0.68)";
+      ctx.lineWidth = 1.6;
+      if (mode === "cross" || mode === "bullseye") {
+        ctx.beginPath();
+        ctx.moveTo(cx - 56, cy); ctx.lineTo(cx - 12, cy);
+        ctx.moveTo(cx + 12, cy); ctx.lineTo(cx + 56, cy);
+        ctx.moveTo(cx, cy - 56); ctx.lineTo(cx, cy - 12);
+        ctx.moveTo(cx, cy + 12); ctx.lineTo(cx, cy + 56);
+        ctx.stroke();
+        ctx.beginPath(); ctx.arc(cx, cy, 26, 0, Math.PI * 2); ctx.stroke();
+      }
+      if (mode === "bullseye") {
+        ctx.setLineDash([6, 6]);
+        ctx.strokeStyle = night ? "rgba(255,80,80,0.42)" : "rgba(56,189,248,0.42)";
+        ctx.beginPath(); ctx.arc(cx, cy, 90, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(cx, cy, 175, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (mode === "thirds") {
+        ctx.strokeStyle = night ? "rgba(255,80,80,0.38)" : "rgba(148,163,184,0.42)";
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(w / 3, 0); ctx.lineTo(w / 3, h);
+        ctx.moveTo((2 * w) / 3, 0); ctx.lineTo((2 * w) / 3, h);
+        ctx.moveTo(0, h / 3); ctx.lineTo(w, h / 3);
+        ctx.moveTo(0, (2 * h) / 3); ctx.lineTo(w, (2 * h) / 3);
+        ctx.stroke();
+      }
+      if (mode === "golden") {
+        const g1 = 0.382, g2 = 0.618;
+        ctx.strokeStyle = night ? "rgba(255,140,80,0.45)" : "rgba(250,204,21,0.45)";
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(w * g1, 0); ctx.lineTo(w * g1, h);
+        ctx.moveTo(w * g2, 0); ctx.lineTo(w * g2, h);
+        ctx.moveTo(0, h * g1); ctx.lineTo(w, h * g1);
+        ctx.moveTo(0, h * g2); ctx.lineTo(w, h * g2);
+        ctx.stroke();
+      }
+      if (mode === "telebox" && id === 1) {
+        // Exact Telephoto (4.6°×2.6°) inside Wide-Angle (63°×35°)
+        const bw = w * (4.6 / 63);
+        const bh = h * (2.6 / 35);
+        ctx.strokeStyle = night ? "#ff6868" : "#facc15";
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh);
+        ctx.fillStyle = night ? "#ff8888" : "#facc15";
+        ctx.font = "700 13px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText("TELE 4.6°×2.6°", cx, cy - bh / 2 - 8);
+      }
+      ctx.restore();
+    }
+  }
+
+  for (const btn of document.querySelectorAll("[data-blink-cam]")) {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.blinkCam);
+      const cs = state.cams[id];
+      if (!cs.prevImageObj) return;
+      cs.showPrev = !cs.showPrev;
+      btn.setAttribute("aria-pressed", String(cs.showPrev));
+      drawPreviewCanvas(id);
+    });
+  }
+
+  for (const btn of document.querySelectorAll("[data-png-cam]")) {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.pngCam);
+      const cs = state.cams[id];
+      if (!cs.frameLoaded) { showToast("Capture a frame first.", true); return; }
+      const ch = id === 1 ? "wide" : "tele";
+      const fileName = `seestar_s30pro_${ch}${cs.viewStack ? "_stack" : ""}_${Date.now()}.png`;
+      const dataUrl = $(`preview-canvas-${id}`).toDataURL("image/png");
+      if (window.AndroidBridge?.saveDataUrl) { window.AndroidBridge.saveDataUrl(dataUrl, fileName); return; }
+      const a = document.createElement("a"); a.href = dataUrl; a.download = fileName; a.click();
+    });
+  }
+
+  function drawHistogram(hist) {
+    const canvas = $("hist-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!hist?.length) return;
+    const maxLog = Math.max(1, Math.log10(Math.max(...hist) + 1));
+    const barW = canvas.width / hist.length;
+    ctx.fillStyle = isNightVision() ? "#ff4545" : "#38bdf8";
+    hist.forEach((c, i) => {
+      const h = (Math.log10(c + 1) / maxLog) * (canvas.height - 4);
+      ctx.fillRect(i * barW, canvas.height - h, Math.max(1, barW - 0.5), h);
+    });
+  }
+
+  function onStfSlide() {
+    let b = Number($("stf-black").value), m = Number($("stf-mid").value), w = Number($("stf-white").value);
+    if (w <= b + 0.05) w = Math.min(1.0, b + 0.05);
+    const id = state.active.camera;
+    state.cams[id].stf = { black: b, mid: m, white: w };
+    syncStfInputs(state.cams[id].stf);
+    clearTimeout(state.stfDebounce);
+    state.stfDebounce = setTimeout(() => { if (state.attached) loadPreviewPng(id, state.cams[id].stf, false).catch(() => {}); }, 120);
+  }
+  $("stf-black").addEventListener("input", onStfSlide);
+  $("stf-mid").addEventListener("input", onStfSlide);
+  $("stf-white").addEventListener("input", onStfSlide);
+  $("btn-auto-stf").addEventListener("click", () => {
+    const id = state.active.camera;
+    state.cams[id].stf = { ...state.cams[id].autoStf };
+    syncStfInputs(state.cams[id].stf);
+    if (state.attached) loadPreviewPng(id, state.cams[id].stf, false).catch(() => {});
+  });
+  for (const btn of document.querySelectorAll("[data-stf-preset]")) {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.stfPreset;
+      for (const b of document.querySelectorAll("[data-stf-preset]")) b.setAttribute("aria-pressed", String(b === btn));
+      const id = state.active.camera;
+      state.cams[id].stf = key === "auto" ? { ...state.cams[id].autoStf } : { ...STF_PRESETS[key] };
+      syncStfInputs(state.cams[id].stf);
+      if (state.attached) loadPreviewPng(id, state.cams[id].stf, false).catch(() => {});
+    });
+  }
+
+  // ---- Session Frame History ----
+  function recordSessionFrame(camNum) {
+    const cs = state.cams[camNum];
+    const hfd = cs?.stats?.focus?.hfd;
+    const stars = cs?.stats?.focus?.starCount;
+    const fw = state.latestStatus?.filterwheel;
+    const flt = fw?.names?.[fw.position] || "";
+    const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    state.sessionFrames.unshift({
+      ts, cam: camNum === 1 ? "Wide" : "Tele", exp: cs.exp, gain: cs.gain, filter: flt,
+      hfd: typeof hfd === "number" ? hfd.toFixed(2) : null, stars: typeof stars === "number" ? stars : null,
+    });
+    if (state.sessionFrames.length > 40) state.sessionFrames.length = 40;
+    const cnt = state.sessionFrames.length;
+    $("tel-strip-frames").textContent = `${cnt} frame${cnt === 1 ? "" : "s"}`;
+    $("session-log-count").textContent = `${cnt} captured`;
+    $("session-log-list").innerHTML = state.sessionFrames.slice(0, 12).map((f) => {
+      const meta = [fmtExp(f.exp), `G${f.gain}`, f.filter].filter(Boolean).join(" · ");
+      const q = f.hfd ? `HFD ${f.hfd} · ${f.stars ?? 0}★` : "OK";
+      return `<div class="session-log-row"><div><strong>${escapeHtml(f.cam)}</strong> <span class="muted mono">${escapeHtml(f.ts)}</span><div class="muted mono" style="font-size:0.7rem">${escapeHtml(meta)}</div></div><span class="mono" style="color:var(--ok)">${escapeHtml(q)}</span></div>`;
+    }).join("");
+  }
+
+  // ---- Capture Sequencer ----
+  function updateSeqEtaPreview() {
+    const n = Math.max(1, Number($("seq-count").value || 10));
+    const exp = Math.max(0.1, Number($("seq-exp").value || 10));
+    const dith = Number($("seq-dither-every").value || 0);
+    const afE = Number($("seq-af-every").value || 0);
+    let total = n * (exp + 1.8);
+    if (dith > 0) total += Math.floor(n / dith) * 2.0;
+    if (afE > 0) total += Math.floor(n / afE) * 28.0;
+    $("seq-eta-preview").textContent = `Estimated total: ~${fmtDuration(total)}`;
+  }
+  for (const id of ["seq-count", "seq-exp", "seq-dither-every", "seq-af-every"]) $(id).addEventListener("input", updateSeqEtaPreview);
+  for (const b of document.querySelectorAll("[data-seq-count]")) {
+    b.addEventListener("click", () => { $("seq-count").value = b.dataset.seqCount; updateSeqEtaPreview(); });
+  }
+  $("btn-quick-seq").addEventListener("click", () => { updateSeqEtaPreview(); $("seq-dialog").showModal(); });
+
+  function renderSeqBanner() {
+    const s = state.seq;
+    $("seq-live-banner").hidden = !s.active;
+    if (!s.active) { $("chip-seq-val").textContent = "Plan"; return; }
+    const pct = Math.round((s.done / Math.max(1, s.total)) * 100);
+    const rem = Math.max(0, s.total - s.done) * (s.exp + 1.8);
+    $("seq-live-title").textContent = `${s.paused ? "Paused" : "Sequence"} ${s.done}/${s.total}`;
+    $("seq-live-sub").textContent = s.paused ? "Tap Resume" : `ETA ~${fmtDuration(rem)}`;
+    $("seq-live-progress").value = pct;
+    $("btn-seq-pause").textContent = s.paused ? "Resume" : "Pause";
+    $("chip-seq-val").textContent = `${s.done}/${s.total}`;
+  }
+
+  async function fireNextSeqFrame() {
+    const s = state.seq;
+    if (!s.active || s.paused || !state.attached) return;
+    const targets = s.cam === "dual" ? [0, 1] : [Number(s.cam)];
+    for (const id of targets) {
+      state.cams[id].exp = s.exp;
+      state.cams[id].gain = s.gain;
+      syncCamStripLabels(id);
+      await triggerExposure(id);
+    }
+  }
+
+  async function onSequenceTargetFrameDone() {
+    const s = state.seq;
+    if (!s.active || s.paused) return;
+    s.done++;
+    renderSeqBanner();
+    if (s.done >= s.total) { s.active = false; renderSeqBanner(); showToast(`Sequence complete (${s.total} frames)!`); return; }
+    if (s.afEvery > 0 && s.done % s.afEvery === 0) {
+      s.waitingAf = true;
+      showToast(`Sequence: running autofocus after frame ${s.done}…`);
+      await startAutofocus();
+      return;
+    }
+    if (s.ditherEvery > 0 && s.done % s.ditherEvery === 0) {
+      try { await apiPost("/api/telescope/pulseguide", { direction: Math.floor(Math.random() * 4), duration: 500 }); } catch {}
+    }
+    setTimeout(fireNextSeqFrame, 350);
+  }
+
+  $("btn-seq-start").addEventListener("click", async () => {
+    if (!state.attached) { $("seq-dialog").close(); $("connect-dialog").showModal(); return; }
+    const s = state.seq;
+    s.total = Math.max(1, Math.min(200, Number($("seq-count").value || 10)));
+    s.done = 0; s.cam = $("seq-cam").value || "0";
+    s.exp = Math.max(0.1, Number($("seq-exp").value || 10));
+    s.gain = Math.max(0, Number($("seq-gain").value || 80));
+    s.ditherEvery = Math.max(0, Number($("seq-dither-every").value || 0));
+    s.afEvery = Math.max(0, Number($("seq-af-every").value || 0));
+    s.filterSlot = Number($("seq-filter").value ?? -1);
+    s.paused = false; s.waitingAf = false; s.active = true;
+    // Only stop loop on the camera(s) used by the sequence so the OTHER camera stays free for cloud-watching!
+    if (s.cam === "dual" || s.cam === "0") state.cams[0].loop = false;
+    if (s.cam === "dual" || s.cam === "1") state.cams[1].loop = false;
+    syncCamStripLabels(0); syncCamStripLabels(1);
+    $("seq-dialog").close(); renderSeqBanner();
+    if (s.filterSlot >= 0) {
+      try { await apiPost("/api/filterwheel/position", { position: s.filterSlot }); } catch (e) { showToast(e.message, true); }
+    }
+    showToast(`Started sequence: ${s.total} × ${fmtExp(s.exp)}`);
+    setTimeout(fireNextSeqFrame, s.filterSlot >= 0 ? 1200 : 200);
+  });
+  $("btn-seq-pause").addEventListener("click", () => {
+    state.seq.paused = !state.seq.paused;
+    renderSeqBanner();
+    if (!state.seq.paused) fireNextSeqFrame();
+  });
+  $("btn-seq-stop").addEventListener("click", async () => {
+    const camSel = state.seq.cam;
+    state.seq.active = false; state.seq.paused = false; renderSeqBanner();
+    if (camSel === "dual" || camSel === "0") await abortCamera(0);
+    if (camSel === "dual" || camSel === "1") await abortCamera(1);
+    showToast("Sequence stopped.");
+  });
+
+  // ---- Internal Storage Browser (Files Tab) ----
+  async function refreshStorage() {
+    const list = $("storage-list");
+    try {
+      const data = await apiGet("/api/storage");
+      const ph = data.phone || {};
+      if (ph.folder) $("storage-folder-label").textContent = ph.folder;
+      if (typeof ph.freeBytes === "number" && typeof ph.totalBytes === "number" && ph.totalBytes > 0) {
+        const usedPct = Math.round(((ph.totalBytes - ph.freeBytes) / ph.totalBytes) * 100);
+        $("storage-bar-fill").style.inlineSize = `${Math.max(2, Math.min(100, usedPct))}%`;
+        $("storage-used-txt").textContent = `${fmtBytes(ph.freeBytes)} free of ${fmtBytes(ph.totalBytes)}`;
+      }
+      if (data.telescope?.note) $("scope-storage-note").textContent = data.telescope.note;
+      state.storageFiles = Array.isArray(data.files) ? data.files : [];
+      $("storage-count-txt").textContent = `${state.storageFiles.length} file${state.storageFiles.length === 1 ? "" : "s"}`;
+      renderStorageFiles();
+    } catch (err) {
+      list.innerHTML = `<p class="muted" style="margin:0;font-size:0.82rem">${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  function renderStorageFiles() {
+    const wrap = $("storage-list");
+    const cat = state.storageFilter;
+    const files = state.storageFiles.filter((f) => {
+      if (cat === "png") return f.isPng;
+      if (cat === "fits") return f.isFits;
+      if (cat === "tele") return f.cam === "tele";
+      if (cat === "wide") return f.cam === "wide";
+      if (cat === "stack") return f.isStack;
+      return true;
+    });
+    if (!files.length) {
+      wrap.innerHTML = '<p class="muted" style="margin:0;font-size:0.84rem;grid-column:1/-1">No matching captures saved yet. Tap PNG or FITS on either camera.</p>';
+      return;
+    }
+    wrap.innerHTML = "";
+    for (const f of files) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "file-card";
+      const url = `/api/storage/file?name=${encodeURIComponent(f.name)}`;
+      const thumb = f.isPng
+        ? `<img class="file-thumb" src="${url}" loading="lazy" alt="">`
+        : `<div class="file-thumb mono">FITS</div>`;
+      const dt = f.modifiedMs ? new Date(f.modifiedMs).toLocaleDateString([], { month: "short", day: "numeric" }) : "";
+      btn.innerHTML = `${thumb}<div class="file-card-meta"><strong>${escapeHtml(f.name)}</strong><small class="mono">${escapeHtml(fmtBytes(f.sizeBytes))}${dt ? ` · ${escapeHtml(dt)}` : ""}</small></div>`;
+      btn.addEventListener("click", () => {
+        state.activePreviewFile = f;
+        $("file-preview-title").textContent = f.isStack ? "Stacked Capture" : (f.isFits ? "FITS Frame" : "PNG Capture");
+        const img = $("file-preview-img");
+        if (f.isPng) { img.src = url; img.hidden = false; } else { img.hidden = true; }
+        $("file-preview-meta").textContent = `${f.name} · ${fmtBytes(f.sizeBytes)}`;
+        $("btn-file-download").href = `${url}&download=1`;
+        $("btn-file-download").download = f.name;
+        $("file-preview-dialog").showModal();
+      });
+      wrap.appendChild(btn);
+    }
+  }
+  $("btn-storage-refresh").addEventListener("click", refreshStorage);
+  for (const ch of document.querySelectorAll(".cat-chip[data-fcat]")) {
+    ch.addEventListener("click", () => {
+      state.storageFilter = ch.dataset.fcat;
+      for (const c of document.querySelectorAll(".cat-chip[data-fcat]")) c.setAttribute("aria-pressed", String(c === ch));
+      renderStorageFiles();
+    });
+  }
+  $("btn-file-delete").addEventListener("click", async () => {
+    const f = state.activePreviewFile;
+    if (!f) return;
+    try {
+      await apiPost("/api/storage/delete", { name: f.name });
+      $("file-preview-dialog").close();
+      showToast(`Deleted ${f.name}`);
+      refreshStorage();
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  // ---- Sky Targets with Live Altitude ----
+  function computeTargetAltDeg(raHours, decDeg) {
+    const tel = state.latestStatus?.telescope;
+    const lat = typeof tel?.siteLatitude === "number" ? tel.siteLatitude : Number($("site-lat")?.value || 37.7749);
+    const lon = typeof tel?.siteLongitude === "number" ? tel.siteLongitude : Number($("site-lon")?.value || -122.4194);
+    const jd = Date.now() / 86400000 + 2440587.5;
+    const T = (jd - 2451545.0) / 36525.0;
+    let gmst = 280.46061837 + 360.98564736629 * (jd - 2451545.0) + 0.000387933 * T * T - (T * T * T) / 38710000.0;
+    gmst = ((gmst % 360) + 360) % 360;
+    const lst = ((gmst / 15 + lon / 15) % 24 + 24) % 24;
+    const ha = ((((lst - raHours) * 15) % 360) + 360) % 360 * (Math.PI / 180);
+    const dec = decDeg * (Math.PI / 180), latR = lat * (Math.PI / 180);
+    return Math.asin(Math.max(-1, Math.min(1, Math.sin(dec) * Math.sin(latR) + Math.cos(dec) * Math.cos(latR) * Math.cos(ha)))) * (180 / Math.PI);
+  }
+
+  let targetCat = "all";
+  function renderCatalog(filterText = $("catalog-search")?.value || "") {
+    state.lastTargetAltRefresh = Date.now();
+    const q = filterText.trim().toLowerCase();
+    let items = CATALOG.map((it) => ({ ...it, alt: computeTargetAltDeg(it.ra, it.dec) })).filter((it) => {
+      if (targetCat === "up" && it.alt < 15) return false;
+      if (targetCat !== "all" && targetCat !== "up" && it.type !== targetCat) return false;
+      if (q && !`${it.name} ${it.code} ${it.type}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (targetCat === "up") items.sort((a, b) => b.alt - a.alt);
+    const wrap = $("catalog-list");
+    wrap.innerHTML = "";
+    if (!items.length) { wrap.innerHTML = '<p class="muted" style="margin:0">No matching targets above 15°.</p>'; return; }
+    for (const item of items) {
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "target-card";
+      const cls = item.alt >= 25 ? "" : item.alt >= 0 ? " is-low" : " is-down";
+      btn.innerHTML = `<div class="target-btn-top"><strong>${escapeHtml(item.name)}</strong><span class="target-alt mono${cls}">${item.alt >= 0 ? `${Math.round(item.alt)}°` : "Low"}</span></div><span>${escapeHtml(item.code)} · ${escapeHtml(item.type)}</span>`;
+      btn.addEventListener("click", () => {
+        $("goto-ra").value = item.ra.toFixed(3); $("goto-dec").value = item.dec.toFixed(3);
+        if (item.alt < 15) showToast(`${item.name} is low (${Math.round(item.alt)}°).`, true);
+        sendGoTo(item.ra, item.dec, item.name);
+      });
+      wrap.appendChild(btn);
+    }
+  }
+  $("catalog-search").addEventListener("input", (e) => renderCatalog(e.target.value));
+  for (const ch of document.querySelectorAll(".cat-chip[data-tcat]")) {
+    ch.addEventListener("click", () => {
+      targetCat = ch.dataset.tcat;
+      for (const c of document.querySelectorAll(".cat-chip[data-tcat]")) c.setAttribute("aria-pressed", String(c === ch));
+      renderCatalog();
+    });
+  }
+
+  // ---- Mount & Sky Dome ----
+  async function sendGoTo(ra, dec, label = "") {
+    if (!state.attached) { $("connect-dialog").showModal(); return; }
+    try { await apiPost("/api/telescope/goto", { ra: Number(ra), dec: Number(dec) }); showToast(`Slewing to ${label || `RA ${Number(ra).toFixed(2)}h`}…`); schedulePoll(200); }
+    catch (err) { showToast(err.message, true); }
+  }
+  $("btn-goto").addEventListener("click", () => sendGoTo($("goto-ra").value, $("goto-dec").value));
+  $("btn-sync").addEventListener("click", async () => {
+    try { await apiPost("/api/telescope/sync", { ra: Number($("goto-ra").value), dec: Number($("goto-dec").value) }); showToast("Mount synced."); } catch (err) { showToast(err.message, true); }
+  });
+  $("btn-track-toggle").addEventListener("click", async () => {
+    try { await apiPost("/api/telescope/tracking", { enabled: !state.latestStatus?.telescope?.tracking }); schedulePoll(200); } catch (err) { showToast(err.message, true); }
+  });
+  $("btn-park").addEventListener("click", async () => { try { await apiPost("/api/telescope/park"); showToast("Parked."); schedulePoll(200); } catch (e) { showToast(e.message, true); } });
+  $("btn-unpark").addEventListener("click", async () => { try { await apiPost("/api/telescope/unpark"); showToast("Unparked."); schedulePoll(200); } catch (e) { showToast(e.message, true); } });
+  $("btn-abort-slew").addEventListener("click", async () => { try { await apiPost("/api/telescope/abort"); showToast("Stopped."); } catch (e) { showToast(e.message, true); } });
+  $("btn-pad-stop").addEventListener("click", () => apiPost("/api/telescope/abort").catch(() => {}));
+  for (const b of document.querySelectorAll(".pad-btn[data-axis]:not(.frame-pad)")) {
+    b.addEventListener("click", async () => {
+      try { await apiPost("/api/telescope/moveaxis", { axis: Number(b.dataset.axis), rate: Number($("slew-rate").value || 1.5) * Number(b.dataset.sign) }); schedulePoll(200); }
+      catch (err) { showToast(err.message, true); }
+    });
+  }
+  $("btn-pulse-dither").addEventListener("click", async () => {
+    try { await apiPost("/api/telescope/pulseguide", { direction: Math.floor(Math.random() * 4), duration: 500 }); showToast("Dither sent."); } catch (e) { showToast(e.message, true); }
+  });
+
+  function drawSkyChart(tel) {
+    const cv = $("sky-canvas");
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    const w = cv.width, h = cv.height, cx = w / 2, cy = h / 2, r = Math.min(cx, cy) - 26;
+    const night = isNightVision();
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = night ? "#0c0202" : "#070b12";
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = night ? "#5c1717" : "#253449"; ctx.lineWidth = 1.2;
+    for (const f of [1, 2/3, 1/3]) { ctx.beginPath(); ctx.arc(cx, cy, r * f, 0, Math.PI * 2); ctx.stroke(); }
+    ctx.beginPath(); ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy); ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r); ctx.stroke();
+    ctx.fillStyle = night ? "#ff6868" : "#93a4bd"; ctx.font = "700 13px ui-monospace, monospace"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText("N", cx, cy - r - 12); ctx.fillText("S", cx, cy + r + 13); ctx.fillText("E", cx - r - 13, cy); ctx.fillText("W", cx + r + 13, cy);
+    if (tel?.connected && typeof tel.alt === "number" && typeof tel.az === "number") {
+      const d = r * (1 - Math.max(0, Math.min(90, tel.alt)) / 90);
+      const rad = (tel.az * Math.PI) / 180;
+      const px = cx - Math.sin(rad) * d, py = cy - Math.cos(rad) * d;
+      const col = night ? "#ff4545" : tel.slewing ? "#f59e0b" : "#38bdf8";
+      ctx.strokeStyle = col; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px - 16, py); ctx.lineTo(px + 16, py); ctx.moveTo(px, py - 16); ctx.lineTo(px, py + 16); ctx.stroke();
+      ctx.fillStyle = col; ctx.font = "600 12px ui-monospace, monospace";
+      ctx.fillText(`${tel.alt.toFixed(0)}° / ${tel.az.toFixed(0)}°`, Math.min(cx + r - 56, Math.max(cx - r + 56, px)), py > cy + r - 28 ? py - 24 : py + 24);
+    } else {
+      ctx.fillStyle = night ? "#c94949" : "#64748b"; ctx.font = "500 13px system-ui, sans-serif";
+      ctx.fillText("Connect to see live pointing", cx, cy);
+    }
+  }
+
+  // ---- Upgraded Focus & Autofocus (Hyperbolic/Parabolic + History) ----
+  async function selectFocuser(focNum) {
+    state.active.focuser = focNum;
+    $("btn-foc-tele").setAttribute("aria-pressed", String(focNum === 0));
+    $("btn-foc-wide").setAttribute("aria-pressed", String(focNum === 1));
+    try { await apiPost("/api/active", { focuser: focNum }); schedulePoll(120); } catch (e) { showToast(e.message, true); }
+  }
+  $("btn-foc-tele").addEventListener("click", () => selectFocuser(0));
+  $("btn-foc-wide").addEventListener("click", () => selectFocuser(1));
+  for (const b of document.querySelectorAll("[data-foc-delta]")) {
+    b.addEventListener("click", async () => {
+      const cur = Number(state.latestStatus?.focuser?.position ?? 0);
+      const maxS = Number(state.latestStatus?.focuser?.maxStep ?? 10000);
+      const t = Math.max(0, Math.min(maxS, cur + Number(b.dataset.focDelta)));
+      $("foc-target").value = String(t);
+      try { await apiPost("/api/focuser/move", { deviceNumber: state.active.focuser, position: t }); schedulePoll(150); } catch (e) { showToast(e.message, true); }
+    });
+  }
+  $("btn-foc-move").addEventListener("click", async () => {
+    try { await apiPost("/api/focuser/move", { deviceNumber: state.active.focuser, position: Number($("foc-target").value) }); schedulePoll(150); } catch (e) { showToast(e.message, true); }
+  });
+  $("btn-foc-halt").addEventListener("click", async () => {
+    try { await apiPost("/api/focuser/halt", { deviceNumber: state.active.focuser }); showToast("Focuser halted."); } catch (e) { showToast(e.message, true); }
+  });
+
+  function renderAutofocus(af) {
+    state.af = af;
+    const pill = $("af-state-pill"), msg = $("af-message"), banner = $("af-live-banner");
+    if (!af) {
+      pill.textContent = "Idle"; msg.textContent = "Hyperbolic & parabolic V-curve auto-select.";
+      $("af-best-pos").textContent = "--"; $("af-best-hfd").textContent = "--"; $("af-stars").textContent = "--"; $("af-r2").textContent = "--";
+      $("btn-af-start").disabled = !state.attached; $("btn-af-abort").disabled = true; banner.hidden = true;
+      drawAfCurve(null); return;
+    }
+    const running = af.state === "running";
+    const labels = { idle: "Idle", running: af.pass ? `${af.pass}…` : "Focusing…", done: "Focused", aborted: "Stopped", error: "Error" };
+    pill.textContent = labels[af.state] || af.state;
+    pill.classList.toggle("badge-warn", af.state === "error" || af.state === "aborted");
+    pill.classList.toggle("badge-ok", af.state === "done");
+    msg.textContent = af.message || "Ready.";
+    $("af-best-pos").textContent = typeof af.bestPosition === "number" ? String(af.bestPosition) : (af.fit?.clampedPos != null ? `~${af.fit.clampedPos}` : "--");
+    const hfdV = typeof af.finalHfd === "number" ? af.finalHfd : af.bestHfd;
+    $("af-best-hfd").textContent = typeof hfdV === "number" ? hfdV.toFixed(2) : "--";
+    const lastPt = Array.isArray(af.points) && af.points.length ? af.points[af.points.length - 1] : null;
+    $("af-stars").textContent = af.state === "done" ? String(af.finalStars ?? 0) : (lastPt ? String(lastPt.starCount ?? 0) : "--");
+    const modelShort = af.fit?.model === "hyperbolic" ? "Hyp" : "Para";
+    $("af-r2").textContent = af.fit && typeof af.fit.r2 === "number" ? `${modelShort} ${af.fit.r2.toFixed(2)}` : "--";
+    $("btn-af-start").disabled = !state.attached || running;
+    $("btn-af-abort").disabled = !running;
+    banner.hidden = !running;
+    if (running) {
+      $("af-live-title").textContent = `Autofocus ${af.pass ? `(${af.pass}) ` : ""}${af.stepIndex}/${af.totalSteps}`;
+      $("af-live-sub").textContent = af.message || "";
+    }
+    if (Array.isArray(af.history) && af.history.length) {
+      $("af-history-list").innerHTML = af.history.map((h) => {
+        const meta = [`${h.cameraNumber === 1 ? "Wide" : "Tele"}`, h.tempC != null ? `${h.tempC}°C` : "", h.filter || "", h.method || ""].filter(Boolean).join(" · ");
+        return `<div class="session-log-row"><div><strong>Pos ${escapeHtml(h.position)}</strong> <span class="muted mono">${escapeHtml(h.ts)}</span><div class="muted mono" style="font-size:0.7rem">${escapeHtml(meta)}</div></div><span class="mono" style="color:var(--ok)">${h.hfd != null ? `HFD ${h.hfd}` : "OK"}</span></div>`;
+      }).join("");
+    }
+    if (state.lastAfState === "running" && !running) {
+      if (af.state === "done") showToast(af.message || "Autofocus complete!");
+      else if (af.state === "error") showToast(af.message || "Autofocus failed.", true);
+    }
+    state.lastAfState = af.state;
+    if (!$("panel-focus").hidden || running) drawAfCurve(af);
+  }
+
+  function drawAfCurve(af) {
+    const cv = $("af-canvas");
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    const w = cv.width, h = cv.height, night = isNightVision();
+    const padL = 52, padR = 18, padT = 24, padB = 30, pw = w - padL - padR, ph = h - padT - padB;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = night ? "#0b0202" : "#070b12"; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = night ? "rgba(255,80,80,0.18)" : "rgba(148,163,184,0.16)"; ctx.lineWidth = 1;
+    for (let i = 0; i <= 3; i++) { const y = padT + (ph * i) / 3; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke(); }
+
+    const rawPts = Array.isArray(af?.points) ? af.points : [];
+    const useHfd = af?.metricMode !== "sharpness" && rawPts.some((p) => typeof p.hfd === "number" && Number.isFinite(p.hfd));
+    const pts = rawPts.map((p) => ({ x: p.position, y: useHfd ? p.hfd : p.score })).filter((p) => typeof p.x === "number" && Number.isFinite(p.y));
+    if (!pts.length) {
+      ctx.fillStyle = night ? "#cc4e4e" : "#7c8ea8"; ctx.font = "500 13px system-ui, sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText("Your sharpness curve will appear here", padL + pw / 2, padT + ph / 2); return;
+    }
+
+    let minX = Math.min(...pts.map((p) => p.x)), maxX = Math.max(...pts.map((p) => p.x));
+    if (maxX - minX < 10) { minX -= 10; maxX += 10; }
+    let minY = Math.min(...pts.map((p) => p.y)), maxY = Math.max(...pts.map((p) => p.y));
+    if (af?.fit?.predictedMin != null && Number.isFinite(af.fit.predictedMin)) minY = Math.min(minY, af.fit.predictedMin);
+    const ySpan = Math.max(0.25, maxY - minY);
+    minY = Math.max(0, minY - ySpan * 0.12); maxY = maxY + ySpan * 0.15;
+    const toPx = (x) => padL + ((x - minX) / (maxX - minX)) * pw;
+    const toPy = (y) => padT + ph - ((y - minY) / (maxY - minY)) * ph;
+
+    ctx.fillStyle = night ? "#cc4e4e" : "#93a4bd"; ctx.font = "500 11px ui-monospace, monospace";
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    ctx.fillText(useHfd ? maxY.toFixed(1) : maxY.toFixed(0), padL - 8, padT + 4);
+    ctx.fillText(useHfd ? minY.toFixed(1) : minY.toFixed(0), padL - 8, padT + ph - 4);
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left"; ctx.fillText(String(Math.round(minX)), padL, padT + ph + 9);
+    ctx.textAlign = "center"; ctx.fillText(String(Math.round((minX + maxX) / 2)), padL + pw / 2, padT + ph + 9);
+    ctx.textAlign = "right"; ctx.fillText(String(Math.round(maxX)), w - padR, padT + ph + 9);
+    const modelLbl = af?.fit?.model === "hyperbolic" ? "Hyperbolic fit" : af?.fit ? "Parabolic fit" : "Focus curve";
+    ctx.textAlign = "left"; ctx.fillText(useHfd ? `HFD · ${modelLbl}` : "Sharpness score", padL, 6);
+
+    if (af?.fit && Number.isFinite(af.fit.a)) {
+      const isHyp = af.fit.model === "hyperbolic";
+      ctx.strokeStyle = night ? "rgba(255,110,110,0.9)" : "rgba(56,189,248,0.9)";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let i = 0; i <= 52; i++) {
+        const x = minX + ((maxX - minX) * i) / 52;
+        const val = af.fit.a * x * x + af.fit.b * x + af.fit.c;
+        const y = isHyp ? Math.sqrt(Math.max(0.01, val)) : val;
+        const px = toPx(x), py = Math.max(padT - 4, Math.min(padT + ph + 4, toPy(y)));
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+
+    const bestX = typeof af?.bestPosition === "number" ? af.bestPosition : af?.fit?.clampedPos;
+    if (typeof bestX === "number" && bestX >= minX && bestX <= maxX) {
+      const bx = toPx(bestX);
+      ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = night ? "#ff8547" : "#22c55e"; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(bx, padT); ctx.lineTo(bx, padT + ph); ctx.stroke(); ctx.restore();
+    }
+    ctx.fillStyle = night ? "#ff5959" : "#f1f5f9"; ctx.strokeStyle = night ? "#ff4545" : "#38bdf8"; ctx.lineWidth = 2;
+    for (const p of pts) { ctx.beginPath(); ctx.arc(toPx(p.x), toPy(p.y), 4.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+  }
+
+  async function startAutofocus() {
+    if (!state.attached) { $("connect-dialog").showModal(); return; }
+    const focNum = state.active.focuser;
+    try {
+      const af = await apiPost("/api/autofocus/start", {
+        focuserNumber: focNum, cameraNumber: focNum,
+        stepSize: Number($("af-step").value || 20),
+        points: Number($("af-points").value || 7),
+        overshoot: Number($("af-overshoot").value || 45),
+        exposure: Number($("af-exp").value || 2.0),
+        gain: Number($("af-gain").value || 80),
+        framesPerStep: Number($("af-frames-per-step").value || 1),
+        twoPass: $("af-two-pass").checked,
+      });
+      renderAutofocus(af);
+      showToast(`Autofocus started on ${focNum === 1 ? "Wide" : "Tele"}.`);
+      schedulePoll(200);
+    } catch (err) { showToast(err.message, true); }
+  }
+  async function abortAutofocus() { try { renderAutofocus(await apiPost("/api/autofocus/abort", {})); } catch (e) { showToast(e.message, true); } }
+  $("btn-af-start").addEventListener("click", startAutofocus);
+  $("btn-af-abort").addEventListener("click", abortAutofocus);
+  $("btn-af-banner-stop").addEventListener("click", abortAutofocus);
+
+  // ---- Filter Wheel & Dew Heater ----
+  function renderFilterButtons(names, activePos) {
+    const html = names.length ? names.map((n, i) =>
+      `<button type="button" class="filter-choice" data-fw-idx="${i}" aria-pressed="${i === activePos}"><span>${escapeHtml(n || `Slot ${i}`)}</span><span class="mono">${i === activePos ? "● Active" : "Select"}</span></button>`
+    ).join("") : '<p class="muted">No filter wheel.</p>';
+    for (const boxId of ["fw-buttons", "quick-fw-buttons"]) {
+      const box = $(boxId); box.innerHTML = html;
+      for (const b of box.querySelectorAll("[data-fw-idx]")) {
+        b.addEventListener("click", async () => {
+          try { await apiPost("/api/filterwheel/position", { position: Number(b.dataset.fwIdx) }); $("filter-dialog").close(); showToast("Filter changed."); schedulePoll(200); }
+          catch (err) { showToast(err.message, true); }
+        });
+      }
+    }
+  }
+
+  function renderSwitches(switches) {
+    const box = $("switch-container");
+    box.innerHTML = switches.map((sw) =>
+      `<div class="switch-card"><div class="row-between"><strong>${escapeHtml(sw.name)}</strong><button type="button" class="btn ${sw.state ? "btn-primary" : "btn-surface"} btn-sm" data-sw-toggle="${sw.id}">${sw.state ? "On" : "Off"}</button></div><input type="range" class="dew-slider" data-sw-val="${sw.id}" min="${sw.min ?? 0}" max="${sw.max ?? 100}" step="${sw.step || 5}" value="${sw.value ?? 0}"></div>`
+    ).join("");
+    for (const b of box.querySelectorAll("[data-sw-toggle]")) {
+      b.addEventListener("click", async () => {
+        const sw = switches.find((x) => x.id === Number(b.dataset.swToggle));
+        try { await apiPost("/api/switch/set", { id: sw.id, state: !sw.state }); schedulePoll(200); } catch (e) { showToast(e.message, true); }
+      });
+    }
+    for (const sl of box.querySelectorAll("[data-sw-val]")) {
+      sl.addEventListener("change", async () => {
+        try { await apiPost("/api/switch/set", { id: Number(sl.dataset.swVal), value: Number(sl.value) }); schedulePoll(200); } catch (e) { showToast(e.message, true); }
+      });
+    }
+  }
+
+  // ---- Discovery & Connection ----
+  function formatChannelTag(ch) {
+    return ch === "wide" ? "Wide-Angle" : ch === "telephoto" ? "Telephoto" : ch || "";
+  }
+
+  function applySession(session) {
+    state.attached = Boolean(session?.attached);
+    state.devices = session?.devices || state.devices;
+    if (session?.active) state.active = { ...state.active, ...session.active };
+    state.hostLabel = state.attached ? (session.server?.host || "Seestar") : "";
+    const pill = $("btn-open-connect");
+    pill.classList.toggle("is-online", state.attached);
+    pill.classList.toggle("is-offline", !state.attached);
+    $("conn-badge-text").textContent = state.attached ? state.hostLabel : "Connect S30 Pro";
+    $("more-conn-pill").textContent = state.attached ? "Connected" : "Offline";
+    $("more-conn-pill").classList.toggle("badge-ok", state.attached);
+    $("more-conn-desc").textContent = state.attached ? `Connected to ${state.hostLabel}:${session.server?.port || 32323}.` : "Not connected to a Seestar S30 Pro.";
+    $("btn-more-disconnect").hidden = !state.attached;
+    $("btn-disconnect").hidden = !state.attached;
+    $("offline-card").hidden = state.attached;
+    $("preview-grid").hidden = !state.attached;
+    $("telemetry-strip").hidden = !state.attached;
+
+    const hwBox = $("device-list-box");
+    const rows = [];
+    for (const [k, arr] of Object.entries(state.devices)) {
+      for (const d of arr || []) rows.push(`<div class="session-log-row"><strong>${escapeHtml(d.deviceName || k)}</strong><span class="muted mono">${escapeHtml(formatChannelTag(d.channel) || k)}</span></div>`);
+    }
+    hwBox.innerHTML = rows.length ? rows.join("") : '<p class="muted">Not connected.</p>';
+    syncCamStripLabels(0); syncCamStripLabels(1);
+  }
+
+  async function runDiscover() {
+    const box = $("discovery-results");
+    box.innerHTML = '<p class="muted" style="font-size:0.84rem;margin:0">Scanning Wi-Fi for Seestar S30 Pro…</p>';
+    try {
+      const data = await apiPost("/api/discover", { timeout: 2.5 });
+      const servers = data.servers || [];
+      box.innerHTML = "";
+      if (!servers.length) { box.innerHTML = '<p class="muted" style="font-size:0.84rem;margin:0">No Seestar found. Ensure Seestar Alpaca is ON on the same Wi-Fi, or enter its IP below.</p>'; return; }
+      for (const s of servers) {
+        const btn = document.createElement("button");
+        btn.type = "button"; btn.className = "discovery-item";
+        btn.innerHTML = `<div><strong>${escapeHtml(s.serverName || "Seestar S30 Pro")}</strong><small class="mono">${escapeHtml(s.host)}:${Number(s.port)}</small></div><span class="badge badge-ok">Connect</span>`;
+        btn.addEventListener("click", () => connectManual(s.host, s.port));
+        box.appendChild(btn);
+      }
+    } catch (err) { box.innerHTML = `<p class="err-cell" style="margin:0">${escapeHtml(err.message)}</p>`; }
+  }
+
+  async function connectManual(host, port) {
+    try {
+      const data = await apiPost("/api/connect", { host: String(host).trim(), port: Number(port || 32323) });
+      applySession(data.session);
+      $("connect-dialog").close();
+      showToast(`Connected to ${host}`);
+      await pollStatus();
+      await Promise.allSettled([pullFrame(0, false), pullFrame(1, false)]);
+    } catch (err) { showToast(err.message, true); }
+  }
+
+  async function disconnectAll() {
+    try {
+      state.cams[0].loop = false; state.cams[1].loop = false;
+      state.seq.active = false; renderSeqBanner();
+      const data = await apiPost("/api/disconnect");
+      applySession(data.session);
+      showToast("Disconnected.");
+    } catch (err) { showToast(err.message, true); }
+  }
+  $("btn-dlg-discover").addEventListener("click", runDiscover);
+  $("btn-manual-connect").addEventListener("click", () => connectManual($("input-host").value, $("input-port").value));
+  $("btn-preset-ap").addEventListener("click", () => { $("input-host").value = "10.0.0.1"; $("input-port").value = "32323"; });
+  $("btn-preset-mdns").addEventListener("click", () => { $("input-host").value = "seestar.local"; $("input-port").value = "32323"; });
+  $("btn-disconnect").addEventListener("click", disconnectAll);
+  $("btn-more-disconnect").addEventListener("click", disconnectAll);
+
+  // ---- Main Independent Polling Loop ----
+  function schedulePoll(ms = 900) {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = setTimeout(pollStatus, ms);
+  }
+
+  async function pollStatus() {
+    if (state.polling) return;
+    state.polling = true;
+    let nextDelay = 900;
+    try {
+      const snap = await apiGet("/api/status");
+      state.latestStatus = snap;
+      if (!snap.attached) {
+        $("mount-state-pill").textContent = "Offline";
+        $("park-badge").hidden = true;
+        $("telemetry-strip").hidden = true;
+        $("sky-low-alt-warn").hidden = true;
+        renderAutofocus(null);
+        return;
+      }
+      $("telemetry-strip").hidden = false;
+
+      const tel = snap.telescope;
+      if (tel?.connected) {
+        const mStatus = tel.atPark ? "Parked" : tel.slewing ? "Slewing" : tel.tracking ? "Tracking" : "Idle";
+        $("mount-state-pill").textContent = mStatus;
+        $("mount-coords-summary").textContent = `RA ${formatRA(tel.ra)} · Dec ${formatDec(tel.dec)} · Alt ${tel.alt.toFixed(0)}°`;
+        $("tel-altaz-badge").textContent = `${tel.alt.toFixed(0)}° / ${tel.az.toFixed(0)}°`;
+        $("park-badge").hidden = !tel.atPark;
+        $("btn-track-label").textContent = tel.tracking ? "Tracking On" : "Track";
+        const lowAlt = !tel.atPark && tel.alt < 15;
+        $("sky-low-alt-warn").hidden = !lowAlt;
+        $("tel-strip-state").textContent = mStatus;
+        $("tel-strip-state").classList.toggle("is-ok", mStatus === "Tracking");
+        $("tel-strip-state").classList.toggle("is-warn", mStatus === "Slewing" || mStatus === "Parked");
+        $("tel-strip-alt").textContent = `Alt ${Math.round(tel.alt)}°${lowAlt ? " ⚠" : ""}`;
+        $("tel-strip-alt").classList.toggle("is-warn", lowAlt);
+        if (document.activeElement !== $("site-lat") && typeof tel.siteLatitude === "number") $("site-lat").value = tel.siteLatitude;
+        if (document.activeElement !== $("site-lon") && typeof tel.siteLongitude === "number") $("site-lon").value = tel.siteLongitude;
+      }
+      $("site-elev-note").hidden = snap.siteElevationSupported !== false;
+
+      const af = snap.autofocus || null;
+      const afRunning = Boolean(af && af.state === "running");
+      if (afRunning) nextDelay = 250;
+      renderAutofocus(af);
+
+      // Update per-camera Live Stack telemetry
+      const ls = snap.livestack || {};
+      for (const id of [0, 1]) {
+        if (ls[id]) state.cams[id].stack = ls[id];
+      }
+      if ($("stack-dialog").open) refreshStackDialog(state.stackCam);
+
+      // Per-camera independent state, progress, frame pull, AND independent loop!
+      const camsMap = snap.cameras || {};
+      let anyBusy = false;
+      let anyExposing = false;
+      for (const id of [0, 1]) {
+        const cInfo = camsMap[id];
+        const cs = state.cams[id];
+        const pill = $(`cam-pill-${id}`);
+        const ov = $(`preview-overlay-${id}`);
+        const ovTxt = $(`preview-overlay-text-${id}`);
+        const prog = $(`exposure-progress-${id}`);
+        if (!cInfo || !cInfo.connected) {
+          pill.textContent = "Offline"; ov.hidden = true; cs.exposing = false; cs.busy = false;
+          syncCamStripLabels(id); continue;
+        }
+        const exposing = cInfo.cameraState === 2;
+        const pulling = Boolean(cInfo.pulling);
+        const watching = Boolean(cInfo.watching);
+        cs.exposing = exposing;
+        cs.busy = exposing || pulling || watching;
+        cs.pct = Number(cInfo.percentCompleted || 0);
+        if (exposing) anyExposing = true;
+        if (cs.busy) anyBusy = true;
+
+        pill.textContent = pulling ? "Pulling…" : exposing ? `Exp ${cs.pct}%` : (cs.loop ? "Loop" : (CAM_STATES[cInfo.cameraState] || "Ready"));
+        ov.hidden = !(exposing || pulling);
+        if (pulling) { prog.removeAttribute("value"); ovTxt.textContent = "Saving…"; }
+        else if (exposing) { prog.value = cs.pct; ovTxt.textContent = `Exposing ${cs.pct}%`; }
+        if (cInfo.cameraXSize && cInfo.cameraYSize) $(`cam-sub-${id}`).textContent = `${cInfo.cameraXSize}×${cInfo.cameraYSize}`;
+
+        if (cInfo.lastPullError && cInfo.lastPullError !== cs.lastErrorShown) {
+          cs.lastErrorShown = cInfo.lastPullError; showToast(`${id === 1 ? "Wide" : "Tele"}: ${cInfo.lastPullError}`, true);
+        } else if (!cInfo.lastPullError) { cs.lastErrorShown = ""; }
+
+        let gotNew = false;
+        const remoteSeq = Number(cInfo.frameSeq || 0);
+        if (remoteSeq > cs.shownFrameSeq && !pulling) {
+          cs.shownFrameSeq = remoteSeq;
+          await pullFrame(id, false);
+          recordSessionFrame(id);
+          gotNew = true;
+        }
+        syncCamStripLabels(id);
+
+        // Advance Sequence if this camera belongs to it, ELSE advance this camera's own independent Loop!
+        const inSeq = state.seq.active && !state.seq.paused && (state.seq.cam === String(id) || (state.seq.cam === "dual" && id === 0));
+        if (inSeq) {
+          if (state.seq.waitingAf && !afRunning) state.seq.waitingAf = false;
+          if (gotNew && !cs.busy && !afRunning && !state.seq.waitingAf) await onSequenceTargetFrameDone();
+        } else if (cs.loop && gotNew && !cs.busy && !(afRunning && af.cameraNumber === id) && !cs.loopScheduled) {
+          cs.loopScheduled = true;
+          setTimeout(() => {
+            cs.loopScheduled = false;
+            if (!cs.loop || !state.attached || (state.af?.state === "running" && state.af.cameraNumber === id)) return;
+            triggerExposure(id);
+          }, 220);
+        }
+      }
+
+      $("btn-stop-all").hidden = !anyExposing && !state.cams[0].loop && !state.cams[1].loop && !state.seq.active;
+      if (anyBusy) nextDelay = 250;
+
+      const activeCam = camsMap[state.active.camera];
+      if (activeCam?.connected) {
+        $("cam-sensor").textContent = activeCam.sensorName || activeCam.name;
+        $("cam-dims").textContent = `${activeCam.cameraXSize} × ${activeCam.cameraYSize}`;
+        $("cam-temp").textContent = typeof activeCam.ccdTemperature === "number" ? `${activeCam.ccdTemperature.toFixed(1)} °C` : "--";
+      }
+
+      const foc = snap.focuser;
+      if (foc?.connected) {
+        $("foc-position").textContent = String(foc.position);
+        $("chip-focus-val").textContent = afRunning ? `AF ${af.stepIndex}/${af.totalSteps}` : String(foc.position);
+        $("foc-meta").textContent = `${foc.maxStep} max${typeof foc.temperature === "number" ? ` · ${foc.temperature.toFixed(1)}°C` : ""}`;
+        $("tel-strip-temp").textContent = typeof foc.temperature === "number" ? `${foc.temperature.toFixed(1)}°C` : "--°C";
+      }
+
+      const fw = snap.filterwheel;
+      if (fw?.connected) {
+        const names = fw.names || [];
+        const curName = names[fw.position] || `Slot ${fw.position}`;
+        $("fw-current-pill").textContent = curName;
+        $("chip-filter-val").textContent = curName;
+        $("tel-strip-filter").textContent = curName;
+        const sig = JSON.stringify({ names, pos: fw.position });
+        if (sig !== state.renderedFwSig) {
+          state.renderedFwSig = sig;
+          renderFilterButtons(names, fw.position);
+          const sel = $("seq-filter"), prev = sel.value || "-1";
+          sel.innerHTML = '<option value="-1">Keep current filter</option>' + names.map((n, i) => `<option value="${i}">${escapeHtml(n || `Slot ${i}`)}</option>`).join("");
+          sel.value = prev;
+        }
+      }
+
+      const switches = snap.switches || [];
+      if (switches.length > 0) {
+        const dew = switches[0];
+        const dewLbl = dew.state ? `${Math.round(dew.value)}%` : "Off";
+        $("sw-state-pill").textContent = dewLbl;
+        $("chip-dew-val").textContent = dewLbl;
+        const sig = JSON.stringify(switches);
+        if (sig !== state.renderedSwSig && !document.activeElement?.matches?.(".dew-slider")) {
+          state.renderedSwSig = sig;
+          renderSwitches(switches);
+        }
+      }
+
+      const lx = snap.lx200;
+      if (lx) {
+        const running = Boolean(lx.running);
+        $("lx200-state-pill").textContent = running ? `Port ${lx.port}` : "LX200 Off";
+        $("lx200-state-pill").classList.toggle("badge-ok", running);
+        $("btn-lx200-toggle").textContent = running ? "Stop LX200" : "Start LX200";
+        $("lx200-active-box").hidden = !running;
+        if (running) {
+          $("lx200-endpoint").textContent = `${lx.ip}:${lx.port} (${lx.clients || 0} connected)`;
+          const logEl = $("lx200-log"), logs = Array.isArray(lx.logs) ? lx.logs : [];
+          if (logs.length) { logEl.textContent = logs.join("\n"); logEl.hidden = false; } else logEl.hidden = true;
+        }
+        $("lx200-error").hidden = running || !lx.error;
+        if (!running && lx.error) $("lx200-error").textContent = `LX200 error: ${lx.error}`;
+      }
+
+      if (!$("panel-sky").hidden) {
+        drawSkyChart(tel);
+        if (Date.now() - state.lastTargetAltRefresh > 15000) renderCatalog();
+      }
+      if (!$("panel-more").hidden && Date.now() - state.lastLogsRefresh > 2500) refreshLogs();
+    } catch {
+    } finally {
+      state.polling = false;
+      schedulePoll(nextDelay);
+    }
+  }
+
+  // ---- Site, Diagnostics & Planetarium Link ----
+  $("btn-site-save").addEventListener("click", async () => {
+    try { await apiPost("/api/telescope/site", { latitude: Number($("site-lat").value), longitude: Number($("site-lon").value), syncTime: true }); showToast("Location & clock saved."); }
+    catch (err) { showToast(err.message, true); }
+  });
+  async function refreshLogs() {
+    state.lastLogsRefresh = Date.now();
+    try {
+      const data = await apiGet("/api/logs?limit=80");
+      const logs = data.logs || [];
+      const tbody = $("log-tbody");
+      if (!logs.length) { tbody.innerHTML = '<tr><td colspan="6" class="muted">No requests logged yet.</td></tr>'; return; }
+      tbody.innerHTML = logs.map((e) => {
+        const ok = e.status >= 200 && e.status < 300 && e.errorNumber === 0;
+        return `<tr><td class="mono">${escapeHtml(e.ts)}</td><td class="mono"><strong>${escapeHtml(e.method)}</strong></td><td class="mono">${escapeHtml(e.path)}</td><td class="mono ${ok ? "ok-cell" : "err-cell"}">${escapeHtml(e.status || "ERR")} / ${Number(e.errorNumber)}</td><td class="mono">${escapeHtml(e.latencyMs)} ms</td><td class="mono">${escapeHtml(e.errorMessage || e.summary || "")}</td></tr>`;
+      }).join("");
+    } catch {}
+  }
+  $("btn-refresh-logs").addEventListener("click", refreshLogs);
+  $("btn-clear-logs").addEventListener("click", async () => { await apiPost("/api/logs/clear"); refreshLogs(); });
+  $("btn-run-action").addEventListener("click", async () => {
+    const action = $("action-name").value.trim(), parameters = $("action-params").value;
+    if (!action) { showToast("Enter an action name first.", true); return; }
+    const out = $("action-output");
+    try {
+      const d = await apiPost("/api/telescope/action", { action, parameters });
+      out.textContent = typeof d.result === "string" ? d.result : JSON.stringify(d.result, null, 2);
+      out.hidden = false; refreshLogs();
+    } catch (e) { out.textContent = `Error: ${e.message}`; out.hidden = false; }
+  });
+
+  function launchSkyApp() {
+    const tel = state.latestStatus?.telescope;
+    const host = state.hostLabel || "", port = Number($("input-port").value || 32323);
+    const lat = typeof tel?.siteLatitude === "number" ? tel.siteLatitude : Number($("site-lat").value || 37.7749);
+    const lon = typeof tel?.siteLongitude === "number" ? tel.siteLongitude : Number($("site-lon").value || -122.4194);
+    const ra = typeof tel?.ra === "number" ? tel.ra : NaN, dec = typeof tel?.dec === "number" ? tel.dec : NaN;
+    if (window.AndroidBridge?.openSkyApp) window.AndroidBridge.openSkyApp(host, port, lat, lon, ra, dec, isNightVision());
+    else showToast("Install S30 Pro Sky APK on your phone to open the star map.", true);
+  }
+  $("btn-header-sky").addEventListener("click", launchSkyApp);
+  $("btn-open-sky-app").addEventListener("click", launchSkyApp);
+  $("btn-more-open-sky").addEventListener("click", launchSkyApp);
+  $("btn-lx200-copy").addEventListener("click", async () => {
+    const lx = state.latestStatus?.lx200;
+    const addr = lx ? `${lx.ip}:${lx.port}` : "";
+    if (!addr) return;
+    try { await navigator.clipboard.writeText(addr); showToast(`Copied ${addr}`); } catch { showToast(addr); }
+  });
+  $("btn-lx200-toggle").addEventListener("click", async () => {
+    const cur = Boolean(state.latestStatus?.lx200?.running);
+    try {
+      const lx = await apiPost("/api/lx200/toggle", { enabled: !cur });
+      if (state.latestStatus) state.latestStatus.lx200 = lx;
+      const endpoint = `${lx.ip}:${lx.port}`;
+      window.AndroidBridge?.setLx200KeepAlive?.(Boolean(lx.running), endpoint);
+      showToast(lx.running ? `LX200 bridge active on ${endpoint}` : "LX200 bridge stopped.");
+      schedulePoll(120);
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  window.onCameraDeepLink = async (link) => {
+    if (!link) return;
+    if (typeof link.night === "boolean") setNightVision(link.night);
+    if (link.switchTo === "shoot") selectTab($("tab-shoot"));
+    if (!state.attached && link.host) await connectManual(link.host, link.port || 32323);
+    if (link.action === "goto" && typeof link.ra === "number" && typeof link.dec === "number") {
+      $("goto-ra").value = link.ra.toFixed(3); $("goto-dec").value = link.dec.toFixed(3);
+      await sendGoTo(link.ra, link.dec, link.target || "Sky target");
+    }
+  };
+
+  // ---- In-App GitHub Updater ----
+  function fmtBytes(n) {
+    if (!n || n <= 0) return "";
+    if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${n} B`;
+  }
+
+  function applyUpdateResult(res, silent = false) {
+    const pill = $("update-state-pill");
+    const status = $("update-status-text");
+    const notes = $("update-notes");
+    const btnCheck = $("btn-update-check");
+    const btnInstall = $("btn-update-install");
+    const dot = $("more-update-dot");
+    const progWrap = $("update-progress-wrap");
+    if (btnCheck) btnCheck.disabled = false;
+    if (progWrap && !res?.needsPermission && !res?.installedPrompt) progWrap.hidden = true;
+    if (!res) return;
+
+    if (res.currentVersion && pill && !res.updateAvailable) {
+      pill.textContent = `v${res.currentVersion}`;
+      pill.className = "badge";
+    }
+    if (res.updateAvailable) {
+      if (dot) dot.hidden = false;
+      if (pill) { pill.textContent = `v${res.latestVersion} available`; pill.className = "badge is-good"; }
+      const sizeStr = res.sizeBytes ? ` (${fmtBytes(res.sizeBytes)})` : "";
+      if (status) status.textContent = `New version v${res.latestVersion} is ready${sizeStr}. Current: v${res.currentVersion}.`;
+      if (notes) {
+        if (res.notes) { notes.textContent = res.notes.slice(0, 420); notes.hidden = false; }
+        else notes.hidden = true;
+      }
+      if (btnInstall) {
+        btnInstall.textContent = res.downloaded ? "Install Downloaded APK" : "Download & Install";
+        btnInstall.hidden = false;
+      }
+      if (!silent) showToast(`Update v${res.latestVersion} available on GitHub.`, false);
+    } else if (res.ok) {
+      if (dot) dot.hidden = true;
+      if (btnInstall) btnInstall.hidden = true;
+      if (notes) notes.hidden = true;
+      if (status) status.textContent = `You're up to date on v${res.currentVersion}.`;
+      if (!silent) showToast("Already on the latest version.", false);
+    } else if (!silent) {
+      if (status) status.textContent = res.error || "Could not check GitHub Releases.";
+      if (res.offline) showToast("Offline — connect to internet to check updates.", true);
+      else if (res.error) showToast(res.error, true);
+    }
+  }
+
+  window.__onAlpacaUpdateCheck = (res) => applyUpdateResult(res, false);
+  window.__onAlpacaUpdateCheckSilent = (res) => applyUpdateResult(res, true);
+  window.__onAlpacaUpdateProgress = (prog) => {
+    const wrap = $("update-progress-wrap");
+    const fill = $("update-progress-fill");
+    const lbl = $("update-progress-label");
+    const pct = $("update-progress-pct");
+    if (!wrap || !prog) return;
+    wrap.hidden = false;
+    const p = Math.max(0, Math.min(100, Number(prog.pct || 0)));
+    if (fill) fill.style.inlineSize = `${p}%`;
+    if (pct) pct.textContent = `${p}%`;
+    if (lbl) {
+      lbl.textContent = prog.phase === "verifying" ? "Verifying SHA-256…" :
+        prog.phase === "installing" ? "Opening installer…" :
+        `Downloading ${fmtBytes(prog.received || 0)}…`;
+    }
+  };
+  window.__onAlpacaUpdateInstall = (res) => {
+    const btnInstall = $("btn-update-install");
+    const status = $("update-status-text");
+    const wrap = $("update-progress-wrap");
+    if (btnInstall) btnInstall.disabled = false;
+    if (res?.ok) {
+      if (status) status.textContent = `Installer opened for v${res.latestVersion}. Confirm to update in place.`;
+      showToast("Tap Install in Android's prompt to finish updating.", false);
+    } else {
+      if (wrap && !res?.needsPermission) wrap.hidden = true;
+      if (status) status.textContent = res?.error || "Update failed.";
+      if (btnInstall && res?.downloaded) { btnInstall.textContent = "Install Downloaded APK"; btnInstall.hidden = false; }
+      showToast(res?.error || "Update failed.", true);
+    }
+  };
+
+  function bindUpdater() {
+    let cur = null;
+    try {
+      const raw = window.AndroidBridge?.getAppVersion?.();
+      if (raw) cur = JSON.parse(raw);
+    } catch {}
+    if (cur?.versionName) $("update-state-pill").textContent = `v${cur.versionName}`;
+
+    $("btn-update-check")?.addEventListener("click", () => {
+      if (!window.AndroidBridge?.checkAppUpdate) {
+        $("update-status-text").textContent = "In-app GitHub updater runs inside the installed Android APK.";
+        return;
+      }
+      $("btn-update-check").disabled = true;
+      $("update-status-text").textContent = "Checking GitHub Releases…";
+      window.AndroidBridge.checkAppUpdate("__onAlpacaUpdateCheck");
+    });
+
+    $("btn-update-install")?.addEventListener("click", () => {
+      if (!window.AndroidBridge?.installAppUpdate) return;
+      $("btn-update-install").disabled = true;
+      $("update-progress-wrap").hidden = false;
+      window.AndroidBridge.installAppUpdate("__onAlpacaUpdateInstall", "__onAlpacaUpdateProgress");
+    });
+
+    $("btn-update-releases")?.addEventListener("click", () => {
+      if (window.AndroidBridge?.openReleasesPage) window.AndroidBridge.openReleasesPage();
+      else window.open("https://github.com/Fryedrocket/seestar-s30-apps/releases", "_blank", "noopener");
+    });
+
+    if (window.AndroidBridge?.checkAppUpdate) {
+      setTimeout(() => {
+        try { window.AndroidBridge.checkAppUpdate("__onAlpacaUpdateCheckSilent"); } catch {}
+      }, 3500);
+    }
+  }
+
+  // ---- Init ----
+  async function init() {
+    try {
+      const p = JSON.parse(localStorage.getItem("s30pro-cam-prefs") || "{}");
+      for (const id of [0, 1]) {
+        if (p[id]?.exp) state.cams[id].exp = p[id].exp;
+        if (p[id]?.gain != null) state.cams[id].gain = p[id].gain;
+        if (p[id]?.bin) state.cams[id].bin = p[id].bin;
+      }
+      if (localStorage.getItem("s30pro-night-vision") === "1") setNightVision(true);
+      const savedMode = localStorage.getItem("s30pro-view-mode");
+      setViewMode(savedMode === "tele" || savedMode === "wide" ? savedMode : "dual");
+    } catch { setViewMode("dual"); }
+    renderCatalog(); drawSkyChart(null); drawAfCurve(null);
+    syncCamStripLabels(0); syncCamStripLabels(1);
+    bindUpdater();
+    try {
+      const data = await apiGet("/api/session");
+      if (data.lastHost && !$("input-host").value) $("input-host").value = data.lastHost;
+      if (data.lastPort) $("input-port").value = String(data.lastPort);
+      applySession(data.session);
+      if (data.session?.attached) {
+        await pollStatus();
+        await Promise.allSettled([pullFrame(0, false), pullFrame(1, false)]);
+      }
+    } catch {}
+    try {
+      const rawLink = window.AndroidBridge?.consumePendingDeepLink?.();
+      if (rawLink) await window.onCameraDeepLink(JSON.parse(rawLink));
+    } catch {}
+    schedulePoll(900);
+  }
+  init();
+})();

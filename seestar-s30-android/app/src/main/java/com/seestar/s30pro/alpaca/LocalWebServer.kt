@@ -1,0 +1,934 @@
+package com.seestar.s30pro.alpaca
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.time.Instant
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+import kotlin.math.min
+
+class LocalWebServer(private val context: Context) {
+    private val session = SeestarSession()
+    private var serverSocket: ServerSocket? = null
+    private val pool = Executors.newCachedThreadPool()
+    private val frameLock = Any()
+    private val cachedFrames = HashMap<Int, DecodedImage>()
+    private val cachedStats = HashMap<Int, ImageStats>()
+    private val cachedMeta = HashMap<Int, JSONObject>()
+
+    // Immediate post-exposure watcher state per camera
+    private val frameSeqs = ConcurrentHashMap<Int, AtomicLong>()
+    private val exposureGens = ConcurrentHashMap<Int, AtomicLong>()
+    private val pullingFlags = ConcurrentHashMap<Int, AtomicBoolean>()
+    private val watchingFlags = ConcurrentHashMap<Int, AtomicBoolean>()
+    private val lastPullErrors = ConcurrentHashMap<Int, String>()
+    private val lastExposureSec = ConcurrentHashMap<Int, Double>()
+    private val liveStack = LiveStackManager()
+
+    private val autoFocus = AutoFocusEngine(session) { cam ->
+        fetchAndCache(cam, force = true)
+    }
+
+    // Cached mount telemetry so SkySafari/Stellarium LX200 polling never floods the Seestar server
+    @Volatile private var lxCachedAtMs: Long = 0L
+    @Volatile private var lxRa: Double = 0.0
+    @Volatile private var lxDec: Double = 0.0
+    @Volatile private var lxAlt: Double = 0.0
+    @Volatile private var lxAz: Double = 0.0
+    @Volatile private var lxLat: Double = 37.7749
+    @Volatile private var lxLon: Double = -122.4194
+    @Volatile private var lxSlewing: Boolean = false
+    @Volatile private var lxTracking: Boolean = true
+    @Volatile private var lxParked: Boolean = false
+    private val lxRefreshBusy = AtomicBoolean(false)
+
+    private fun updateLxCacheFromSnapshot(snap: JSONObject) {
+        val tel = snap.optJSONObject("telescope") ?: return
+        if (!tel.optBoolean("connected", false)) return
+        tel.optDouble("ra", Double.NaN).takeIf { it.isFinite() }?.let { lxRa = it }
+        tel.optDouble("dec", Double.NaN).takeIf { it.isFinite() }?.let { lxDec = it }
+        tel.optDouble("alt", Double.NaN).takeIf { it.isFinite() }?.let { lxAlt = it }
+        tel.optDouble("az", Double.NaN).takeIf { it.isFinite() }?.let { lxAz = it }
+        tel.optDouble("siteLatitude", Double.NaN).takeIf { it.isFinite() }?.let { lxLat = it }
+        tel.optDouble("siteLongitude", Double.NaN).takeIf { it.isFinite() }?.let { lxLon = it }
+        lxSlewing = tel.optBoolean("slewing", false)
+        lxTracking = tel.optBoolean("tracking", false)
+        lxParked = tel.optBoolean("atPark", false)
+        lxCachedAtMs = System.currentTimeMillis()
+    }
+
+    private fun maybeRefreshLxCacheAsync() {
+        val c = session.client ?: return
+        if (System.currentTimeMillis() - lxCachedAtMs < 750L) return
+        if (!lxRefreshBusy.compareAndSet(false, true)) return
+        pool.execute {
+            try {
+                val t = session.activeTelescope
+                (c.safeGet("telescope", t, "rightascension", null) as? Number)?.toDouble()?.let { lxRa = it }
+                (c.safeGet("telescope", t, "declination", null) as? Number)?.toDouble()?.let { lxDec = it }
+                (c.safeGet("telescope", t, "altitude", null) as? Number)?.toDouble()?.let { lxAlt = it }
+                (c.safeGet("telescope", t, "azimuth", null) as? Number)?.toDouble()?.let { lxAz = it }
+                lxSlewing = c.safeGet("telescope", t, "slewing", false) == true
+                lxTracking = c.safeGet("telescope", t, "tracking", false) == true
+                lxParked = c.safeGet("telescope", t, "atpark", false) == true
+                lxCachedAtMs = System.currentTimeMillis()
+            } catch (_: Throwable) {
+            } finally {
+                lxRefreshBusy.set(false)
+            }
+        }
+    }
+
+    private fun resolveWifiIpv4(): String? {
+        try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val wifiNet = findWifiNetwork(context)
+            if (cm != null && wifiNet != null) {
+                val lp = cm.getLinkProperties(wifiNet)
+                val v4 = lp?.linkAddresses?.mapNotNull { it.address }?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+                if (v4?.hostAddress != null) return v4.hostAddress
+            }
+        } catch (_: Throwable) {}
+        return Lx200Server.defaultLanIpv4()
+    }
+
+    private val lx200 = Lx200Server(
+        mount = object : Lx200MountAdapter {
+            override fun isConnected(): Boolean = session.client != null
+            override fun getRaHours(): Double { maybeRefreshLxCacheAsync(); return lxRa }
+            override fun getDecDeg(): Double { maybeRefreshLxCacheAsync(); return lxDec }
+            override fun getAltDeg(): Double { maybeRefreshLxCacheAsync(); return lxAlt }
+            override fun getAzDeg(): Double { maybeRefreshLxCacheAsync(); return lxAz }
+            override fun getSiteLat(): Double = lxLat
+            override fun getSiteLon(): Double = lxLon
+            override fun isSlewing(): Boolean { maybeRefreshLxCacheAsync(); return lxSlewing }
+            override fun isTracking(): Boolean = lxTracking
+            override fun isParked(): Boolean = lxParked
+            override fun slewTo(raHours: Double, decDeg: Double): Boolean {
+                return try {
+                    val c = session.client ?: return false
+                    c.devicePut("telescope", session.activeTelescope, "slewtocoordinatesasync", mapOf("RightAscension" to raHours, "Declination" to decDeg))
+                    lxSlewing = true
+                    lxCachedAtMs = 0L
+                    true
+                } catch (_: Throwable) { false }
+            }
+            override fun syncTo(raHours: Double, decDeg: Double): Boolean {
+                return try {
+                    val c = session.client ?: return false
+                    c.devicePut("telescope", session.activeTelescope, "synctocoordinates", mapOf("RightAscension" to raHours, "Declination" to decDeg))
+                    lxRa = raHours
+                    lxDec = decDeg
+                    lxCachedAtMs = 0L
+                    true
+                } catch (_: Throwable) { false }
+            }
+            override fun abortSlew() {
+                try {
+                    session.client?.devicePut("telescope", session.activeTelescope, "abortslew")
+                    lxSlewing = false
+                } catch (_: Throwable) {}
+            }
+            override fun moveAxis(axis: Int, rateDegPerSec: Double) {
+                try { session.client?.devicePut("telescope", session.activeTelescope, "moveaxis", mapOf("Axis" to axis, "Rate" to rateDegPerSec)) } catch (_: Throwable) {}
+            }
+            override fun park() {
+                try { session.client?.devicePut("telescope", session.activeTelescope, "park"); lxParked = true } catch (_: Throwable) {}
+            }
+            override fun unpark() {
+                try { session.client?.devicePut("telescope", session.activeTelescope, "unpark"); lxParked = false } catch (_: Throwable) {}
+            }
+            override fun setSite(lat: Double?, lon: Double?) {
+                val c = session.client ?: return
+                try {
+                    if (lat != null) { lxLat = lat; c.devicePut("telescope", session.activeTelescope, "sitelatitude", mapOf("SiteLatitude" to lat)) }
+                    if (lon != null) { lxLon = lon; c.devicePut("telescope", session.activeTelescope, "sitelongitude", mapOf("SiteLongitude" to lon)) }
+                } catch (_: Throwable) {}
+            }
+        },
+        ipProvider = { resolveWifiIpv4() }
+    )
+
+    @Volatile var running = false
+        private set
+    @Volatile var port = 0
+        private set
+
+    private fun seqFor(cam: Int): AtomicLong = frameSeqs.computeIfAbsent(cam) { AtomicLong(0L) }
+    private fun genFor(cam: Int): AtomicLong = exposureGens.computeIfAbsent(cam) { AtomicLong(0L) }
+    private fun pullingFor(cam: Int): AtomicBoolean = pullingFlags.computeIfAbsent(cam) { AtomicBoolean(false) }
+    private fun watchingFor(cam: Int): AtomicBoolean = watchingFlags.computeIfAbsent(cam) { AtomicBoolean(false) }
+
+    fun start(): Int {
+        if (running) return port
+        val ss = ServerSocket(0, 48, InetAddress.getByName("127.0.0.1"))
+        serverSocket = ss
+        port = ss.localPort
+        running = true
+        pool.execute {
+            while (running) {
+                try {
+                    val sock = ss.accept()
+                    pool.execute { handle(sock) }
+                } catch (_: Throwable) {
+                    if (!running) break
+                }
+            }
+        }
+        return port
+    }
+
+    private fun cancelAllWatchers() {
+        for (k in listOf(0, 1)) {
+            genFor(k).incrementAndGet()
+            watchingFor(k).set(false)
+            pullingFor(k).set(false)
+        }
+        for (k in exposureGens.keys) {
+            genFor(k).incrementAndGet()
+            watchingFor(k).set(false)
+            pullingFor(k).set(false)
+        }
+    }
+
+    fun stop() {
+        running = false
+        cancelAllWatchers()
+        autoFocus.shutdown()
+        lx200.stop()
+        try { serverSocket?.close() } catch (_: Throwable) {}
+        serverSocket = null
+        pool.shutdownNow()
+    }
+
+    private fun writeResp(
+        out: BufferedOutputStream,
+        status: String,
+        contentType: String,
+        body: ByteArray,
+        extraHeaders: String = ""
+    ) {
+        val hdr = "HTTP/1.1 $status\r\n" +
+            "Content-Type: $contentType\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            extraHeaders +
+            "Connection: close\r\n\r\n"
+        out.write(hdr.toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        out.flush()
+    }
+
+    private fun sendJson(out: BufferedOutputStream, obj: JSONObject, status: String = "200 OK") {
+        writeResp(out, status, "application/json; charset=utf-8", obj.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun fetchAndCache(camNum: Int, force: Boolean): Triple<DecodedImage, ImageStats, JSONObject> {
+        synchronized(frameLock) {
+            if (!force && cachedFrames.containsKey(camNum)) {
+                return Triple(cachedFrames[camNum]!!, cachedStats[camNum]!!, cachedMeta[camNum]!!)
+            }
+        }
+        val c = session.requireClient()
+        pullingFor(camNum).set(true)
+        try {
+            val img = c.fetchCameraImage(camNum, defaultSeestarGrbg = session.isSeestar())
+            val stats = FitsUtils.computeStats(img)
+            val snap = session.snapshot()
+            val tel = snap.optJSONObject("telescope")
+            // Read the specific camera's metadata (bugfix for dual-view Camera 1 metadata!)
+            val cam = snap.optJSONObject("cameras")?.optJSONObject(camNum.toString())
+                ?: snap.optJSONObject("camera")
+            val fw = snap.optJSONObject("filterwheel")
+            val fwNames = fw?.optJSONArray("names")
+            val fwPos = fw?.optInt("position", -1) ?: -1
+            val filterName = if (fwNames != null && fwPos in 0 until fwNames.length()) fwNames.optString(fwPos) else ""
+
+            val meta = JSONObject().apply {
+                put("cameraNumber", camNum)
+                put("cameraName", cam?.optString("name", "Camera $camNum") ?: "Camera $camNum")
+                put("channel", cam?.optString("channel", if (camNum == 1) "wide" else "telephoto") ?: "telephoto")
+                put("width", img.width)
+                put("height", img.height)
+                put("channels", img.channels)
+                put("sourceFormat", img.sourceFormat)
+                put("bayerPattern", img.bayerPattern ?: JSONObject.NULL)
+                put("capturedAt", Instant.now().toString())
+                put("ra", tel?.opt("ra") ?: JSONObject.NULL)
+                put("dec", tel?.opt("dec") ?: JSONObject.NULL)
+                put("alt", tel?.opt("alt") ?: JSONObject.NULL)
+                put("az", tel?.opt("az") ?: JSONObject.NULL)
+                put("filter", filterName)
+                put("exposure", cam?.opt("lastExposureDuration") ?: JSONObject.NULL)
+                put("gain", cam?.opt("gain") ?: JSONObject.NULL)
+                put("temperature", cam?.opt("ccdTemperature") ?: JSONObject.NULL)
+            }
+            val newSeq = seqFor(camNum).incrementAndGet()
+            meta.put("frameSeq", newSeq)
+            synchronized(frameLock) {
+                cachedFrames[camNum] = img
+                cachedStats[camNum] = stats
+                cachedMeta[camNum] = meta
+            }
+            if (force && liveStack.isActive(camNum) && autoFocus.activeCamera() != camNum) {
+                val exp = lastExposureSec[camNum] ?: cam?.optDouble("lastExposureDuration", 0.0) ?: 0.0
+                liveStack.forCam(camNum).addFrame(img, stats, if (exp.isFinite()) exp else 0.0)
+            }
+            lastPullErrors.remove(camNum)
+            return Triple(img, stats, meta)
+        } catch (e: Throwable) {
+            lastPullErrors[camNum] = e.message ?: "Frame download failed"
+            throw e
+        } finally {
+            pullingFor(camNum).set(false)
+        }
+    }
+
+    /**
+     * Watches an active manual exposure tightly (200ms polling) and immediately pulls the finished
+     * frame the millisecond `imageready` turns true — zero missed short exposures!
+     */
+    private fun startExposureWatcher(camNum: Int, durationSec: Double) {
+        val gen = genFor(camNum).incrementAndGet()
+        watchingFor(camNum).set(true)
+        lastPullErrors.remove(camNum)
+        pool.execute {
+            val c = session.client ?: run {
+                watchingFor(camNum).set(false)
+                return@execute
+            }
+            val deadline = System.currentTimeMillis() + (durationSec * 1000.0).toLong() + 30000L
+            try {
+                // Brief initial delay so fast servers flip imageready/camerastate cleanly
+                val initialSleep = min(250L, max(80L, (durationSec * 200.0).toLong()))
+                Thread.sleep(initialSleep)
+                while (running && genFor(camNum).get() == gen && System.currentTimeMillis() < deadline) {
+                    if (session.client !== c) return@execute
+                    val ready = c.safeGet("camera", camNum, "imageready", false) == true
+                    if (ready) {
+                        if (genFor(camNum).get() == gen) {
+                            try {
+                                fetchAndCache(camNum, force = true)
+                            } catch (e: Throwable) {
+                                lastPullErrors[camNum] = e.message ?: "Auto-pull failed"
+                            }
+                        }
+                        return@execute
+                    }
+                    val camState = (c.safeGet("camera", camNum, "camerastate", 0) as? Number)?.toInt() ?: 0
+                    if (camState == 5) {
+                        lastPullErrors[camNum] = "Camera $camNum entered error state."
+                        return@execute
+                    }
+                    Thread.sleep(200)
+                }
+                if (genFor(camNum).get() == gen && System.currentTimeMillis() >= deadline) {
+                    lastPullErrors[camNum] = "Timed out waiting for camera $camNum image."
+                }
+            } catch (_: InterruptedException) {
+            } finally {
+                if (genFor(camNum).get() == gen) {
+                    watchingFor(camNum).set(false)
+                }
+            }
+        }
+    }
+
+    private fun enrichStatusWithLiveFrameState(snap: JSONObject): JSONObject {
+        val cams = snap.optJSONObject("cameras")
+        if (cams != null) {
+            for (key in cams.keys()) {
+                val cNum = key.toIntOrNull() ?: continue
+                val cd = cams.optJSONObject(key) ?: continue
+                cd.put("frameSeq", seqFor(cNum).get())
+                cd.put("pulling", pullingFor(cNum).get())
+                cd.put("watching", watchingFor(cNum).get())
+                val err = lastPullErrors[cNum]
+                cd.put("lastPullError", if (err.isNullOrEmpty()) JSONObject.NULL else err)
+                val cachedFocus = synchronized(frameLock) { cachedStats[cNum]?.focus }
+                if (cachedFocus != null) cd.put("focus", cachedFocus.toJson())
+            }
+        }
+        updateLxCacheFromSnapshot(snap)
+        snap.put("autofocus", autoFocus.statusJson())
+        snap.put("livestack", liveStack.statusJson())
+        snap.put("lx200", lx200.statusJson())
+        return snap
+    }
+
+    private fun parseQuery(qs: String): Map<String, String> {
+        val m = HashMap<String, String>()
+        if (qs.isEmpty()) return m
+        for (pair in qs.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                m[URLDecoder.decode(pair.substring(0, eq), "UTF-8")] =
+                    URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+            }
+        }
+        return m
+    }
+
+    private fun mimeFor(path: String): String = when {
+        path.endsWith(".html") -> "text/html; charset=utf-8"
+        path.endsWith(".css") -> "text/css; charset=utf-8"
+        path.endsWith(".js") -> "application/javascript; charset=utf-8"
+        path.endsWith(".json") -> "application/manifest+json; charset=utf-8"
+        path.endsWith(".svg") -> "image/svg+xml"
+        path.endsWith(".png") -> "image/png"
+        else -> "application/octet-stream"
+    }
+
+    private fun serveStatic(out: BufferedOutputStream, rawPath: String) {
+        val clean = if (rawPath == "/" || rawPath.isEmpty()) "index.html" else rawPath.trimStart('/')
+        if (clean.contains("..")) return sendJson(out, JSONObject().put("error", "Forbidden"), "403 Forbidden")
+        try {
+            val bytes = context.assets.open("static/$clean").use { it.readBytes() }
+            writeResp(out, "200 OK", mimeFor(clean), bytes)
+        } catch (_: Throwable) {
+            sendJson(out, JSONObject().put("error", "Not found"), "404 Not Found")
+        }
+    }
+
+    private fun handle(sock: Socket) {
+        sock.use {
+            try {
+                it.soTimeout = 20000
+                val inp = BufferedInputStream(it.getInputStream())
+                val out = BufferedOutputStream(it.getOutputStream())
+                val req = readHttpRequest(inp) ?: return
+
+                val qIdx = req.target.indexOf('?')
+                val path = if (qIdx >= 0) req.target.substring(0, qIdx) else req.target
+                val qs = if (qIdx >= 0) parseQuery(req.target.substring(qIdx + 1)) else emptyMap()
+
+                if (!path.startsWith("/api/")) {
+                    return serveStatic(out, path)
+                }
+
+                try {
+                    if (req.method == "GET") handleGet(out, path, qs)
+                    else {
+                        val bodyTxt = if (req.body.isEmpty()) "{}" else String(req.body, Charsets.UTF_8)
+                        val body = if (bodyTxt.isBlank()) JSONObject() else JSONObject(bodyTxt)
+                        handlePost(out, path, body)
+                    }
+                } catch (e: AlpacaException) {
+                    sendJson(out, JSONObject().put("error", e.message ?: "Alpaca error").put("errorNumber", e.errorNumber), "502 Bad Gateway")
+                } catch (e: IllegalStateException) {
+                    sendJson(out, JSONObject().put("error", e.message ?: "Conflict"), "409 Conflict")
+                } catch (e: Throwable) {
+                    sendJson(out, JSONObject().put("error", e.message ?: "Internal error"), "500 Internal Server Error")
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun handleGet(out: BufferedOutputStream, path: String, qs: Map<String, String>) {
+        when (path) {
+            "/api/session" -> {
+                val prefs = context.getSharedPreferences("s30pro_prefs", Context.MODE_PRIVATE)
+                sendJson(
+                    out,
+                    JSONObject()
+                        .put("session", session.describe())
+                        .put("lastHost", prefs.getString("last_host", ""))
+                        .put("lastPort", prefs.getInt("last_port", SEESTAR_ALPACA_PORT))
+                )
+            }
+            "/api/status" -> sendJson(out, enrichStatusWithLiveFrameState(session.snapshot()))
+            "/api/autofocus/status" -> sendJson(out, autoFocus.statusJson())
+            "/api/stack/status" -> sendJson(out, liveStack.statusJson())
+            "/api/storage" -> sendJson(out, buildStorageReport())
+            "/api/storage/file" -> {
+                val rawName = qs["name"]?.trim() ?: ""
+                if (rawName.isEmpty() || rawName.contains('/') || rawName.contains('\\') || rawName.contains("..")) {
+                    return sendJson(out, JSONObject().put("error", "Invalid file name"), "400 Bad Request")
+                }
+                val res = readSavedCapture(rawName)
+                    ?: return sendJson(out, JSONObject().put("error", "File not found"), "404 Not Found")
+                val disp = if (qs["download"] == "1") "Content-Disposition: attachment; filename=\"$rawName\"\r\n" else ""
+                writeResp(out, "200 OK", res.first, res.second, disp)
+            }
+            "/api/camera/stack.png" -> {
+                val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
+                val buf = liveStack.forCam(cam)
+                val img = buf.buildStackedImage()
+                    ?: return sendJson(out, JSONObject().put("error", "No stacked frames yet for camera $cam"), "404 Not Found")
+                val stats = FitsUtils.computeStats(img)
+                val black = qs["black"]?.toDoubleOrNull() ?: stats.autoBlack
+                val mid = qs["mid"]?.toDoubleOrNull() ?: stats.autoMid
+                val white = qs["white"]?.toDoubleOrNull() ?: stats.autoWhite
+                val png = FitsUtils.encodePng(img, black, mid, white, 1280)
+                writeResp(out, "200 OK", "image/png", png)
+            }
+            "/api/camera/stack.fits" -> {
+                val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
+                val buf = liveStack.forCam(cam)
+                val img = buf.buildStackedImage()
+                    ?: return sendJson(out, JSONObject().put("error", "No stacked frames yet for camera $cam"), "404 Not Found")
+                val ch = if (cam == 1) "wide" else "telephoto"
+                val st = buf.statusJson()
+                val fits = FitsUtils.encodeFits(
+                    img,
+                    mapOf(
+                        "instrument" to "ZWO Seestar S30 Pro",
+                        "date_obs" to Instant.now().toString(),
+                        "CAMERA" to "${ch}_stack",
+                        "EXPTIME" to st.optDouble("totalExposureSec", 0.0).takeIf { it > 0.0 },
+                        "STACKCNT" to st.optInt("frameCount", 1),
+                        "FOCALLEN" to if (cam == 1) 6.0 else 160.0,
+                        "APTDIA" to if (cam == 1) 3.4 else 30.0
+                    )
+                )
+                val fname = "seestar_s30pro_${ch}_stack_${st.optInt("frameCount", 1)}x_${System.currentTimeMillis()}.fits"
+                writeResp(out, "200 OK", "application/fits", fits, "Content-Disposition: attachment; filename=\"$fname\"\r\n")
+            }
+            "/api/logs" -> {
+                val lim = qs["limit"]?.toIntOrNull() ?: 80
+                val arr = session.client?.getLogs(lim) ?: JSONArray()
+                sendJson(out, JSONObject().put("logs", arr))
+            }
+            "/api/camera/stats" -> {
+                val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
+                val force = qs["refresh"] == "1"
+                val (_, stats, meta) = fetchAndCache(cam, force)
+                sendJson(out, JSONObject().put("stats", stats.toJson()).put("meta", meta))
+            }
+            "/api/camera/image.png" -> {
+                val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
+                val force = qs["refresh"] == "1"
+                val (img, stats, _) = fetchAndCache(cam, force)
+                val black = qs["black"]?.toDoubleOrNull() ?: stats.autoBlack
+                val mid = qs["mid"]?.toDoubleOrNull() ?: stats.autoMid
+                val white = qs["white"]?.toDoubleOrNull() ?: stats.autoWhite
+                val png = FitsUtils.encodePng(img, black, mid, white, 1024)
+                writeResp(out, "200 OK", "image/png", png)
+            }
+            "/api/camera/image.fits" -> {
+                val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
+                val (img, _, meta) = fetchAndCache(cam, false)
+                val ch = meta.optString("channel", "telephoto")
+                val fits = FitsUtils.encodeFits(
+                    img,
+                    mapOf(
+                        "instrument" to "ZWO Seestar S30 Pro",
+                        "date_obs" to meta.optString("capturedAt"),
+                        "RA" to meta.opt("ra").takeUnless { it == JSONObject.NULL },
+                        "DEC" to meta.opt("dec").takeUnless { it == JSONObject.NULL },
+                        "ALT" to meta.opt("alt").takeUnless { it == JSONObject.NULL },
+                        "AZ" to meta.opt("az").takeUnless { it == JSONObject.NULL },
+                        "FILTER" to meta.optString("filter").ifEmpty { null },
+                        "EXPTIME" to meta.opt("exposure").takeUnless { it == JSONObject.NULL },
+                        "GAIN" to meta.opt("gain").takeUnless { it == JSONObject.NULL },
+                        "CAMERA" to ch,
+                        "FOCALLEN" to if (ch == "telephoto") 160.0 else 6.0,
+                        "APTDIA" to if (ch == "telephoto") 30.0 else 3.4
+                    )
+                )
+                val fname = "seestar_s30pro_${ch}_${System.currentTimeMillis()}.fits"
+                writeResp(out, "200 OK", "application/fits", fits, "Content-Disposition: attachment; filename=\"$fname\"\r\n")
+            }
+            else -> sendJson(out, JSONObject().put("error", "Unknown GET: $path"), "404 Not Found")
+        }
+    }
+
+    private fun buildStorageReport(): JSONObject {
+        val phoneObj = JSONObject()
+        val filesArr = JSONArray()
+        try {
+            val dlDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            val stat = android.os.StatFs(dlDir.absolutePath)
+            phoneObj.put("freeBytes", stat.availableBytes)
+            phoneObj.put("totalBytes", stat.totalBytes)
+
+            val entries = ArrayList<JSONObject>()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val cr = context.contentResolver
+                val proj = arrayOf(
+                    android.provider.MediaStore.Downloads.DISPLAY_NAME,
+                    android.provider.MediaStore.Downloads.MIME_TYPE,
+                    android.provider.MediaStore.Downloads.SIZE,
+                    android.provider.MediaStore.Downloads.DATE_MODIFIED,
+                    android.provider.MediaStore.Downloads.RELATIVE_PATH
+                )
+                val sel = "${android.provider.MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+                val args = arrayOf("%SeestarS30Pro%")
+                cr.query(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    proj, sel, args,
+                    "${android.provider.MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { cur ->
+                    val nameIdx = cur.getColumnIndexOrThrow(android.provider.MediaStore.Downloads.DISPLAY_NAME)
+                    val mimeIdx = cur.getColumnIndexOrThrow(android.provider.MediaStore.Downloads.MIME_TYPE)
+                    val sizeIdx = cur.getColumnIndexOrThrow(android.provider.MediaStore.Downloads.SIZE)
+                    val modIdx = cur.getColumnIndexOrThrow(android.provider.MediaStore.Downloads.DATE_MODIFIED)
+                    while (cur.moveToNext() && entries.size < 120) {
+                        val name = cur.getString(nameIdx) ?: continue
+                        val mime = cur.getString(mimeIdx) ?: ""
+                        val lower = name.lowercase(Locale.ROOT)
+                        entries.add(JSONObject().apply {
+                            put("name", name)
+                            put("mime", mime)
+                            put("sizeBytes", cur.getLong(sizeIdx))
+                            put("modifiedMs", cur.getLong(modIdx) * 1000L)
+                            put("isFits", lower.endsWith(".fits") || lower.endsWith(".fit"))
+                            put("isPng", lower.endsWith(".png"))
+                            put("isStack", lower.contains("stack"))
+                            put("cam", if (lower.contains("wide")) "wide" else "tele")
+                        })
+                    }
+                }
+            } else {
+                val dir = java.io.File(dlDir, "SeestarS30Pro")
+                val list = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
+                for (f in list.take(120)) {
+                    if (!f.isFile) continue
+                    val lower = f.name.lowercase(Locale.ROOT)
+                    entries.add(JSONObject().apply {
+                        put("name", f.name)
+                        put("mime", if (lower.endsWith(".fits")) "application/fits" else "image/png")
+                        put("sizeBytes", f.length())
+                        put("modifiedMs", f.lastModified())
+                        put("isFits", lower.endsWith(".fits") || lower.endsWith(".fit"))
+                        put("isPng", lower.endsWith(".png"))
+                        put("isStack", lower.contains("stack"))
+                        put("cam", if (lower.contains("wide")) "wide" else "tele")
+                    })
+                }
+            }
+            for (e in entries) filesArr.put(e)
+            phoneObj.put("folder", "Downloads/SeestarS30Pro")
+            phoneObj.put("fileCount", entries.size)
+            phoneObj.put("totalFilesBytes", entries.sumOf { it.optLong("sizeBytes", 0L) })
+        } catch (e: Throwable) {
+            phoneObj.put("error", e.message ?: "Could not inspect storage")
+        }
+
+        val scopeObj = JSONObject().apply {
+            put("supported", false)
+            put("note", "Seestar Alpaca firmware does not expose onboard storage listing. Connect via ZWO Seestar app or USB-C to browse telescope internal storage.")
+        }
+        return JSONObject().put("phone", phoneObj).put("files", filesArr).put("telescope", scopeObj)
+    }
+
+    private fun readSavedCapture(fileName: String): Pair<String, ByteArray>? {
+        val lower = fileName.lowercase(Locale.ROOT)
+        val defaultMime = if (lower.endsWith(".fits") || lower.endsWith(".fit")) "application/fits" else "image/png"
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val cr = context.contentResolver
+                val proj = arrayOf(android.provider.MediaStore.Downloads._ID, android.provider.MediaStore.Downloads.MIME_TYPE)
+                val sel = "${android.provider.MediaStore.Downloads.DISPLAY_NAME}=? AND ${android.provider.MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+                cr.query(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, proj, sel, arrayOf(fileName, "%SeestarS30Pro%"), null)?.use { cur ->
+                    if (!cur.moveToFirst()) return null
+                    val id = cur.getLong(0)
+                    val mime = cur.getString(1)?.ifEmpty { defaultMime } ?: defaultMime
+                    val uri = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: return null
+                    return Pair(mime, bytes)
+                }
+                null
+            } else {
+                val f = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "SeestarS30Pro/$fileName")
+                if (!f.isFile) return null
+                Pair(defaultMime, f.readBytes())
+            }
+        } catch (_: Throwable) { null }
+    }
+
+    private fun deleteSavedCapture(fileName: String): Boolean {
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val cr = context.contentResolver
+                val sel = "${android.provider.MediaStore.Downloads.DISPLAY_NAME}=? AND ${android.provider.MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+                cr.delete(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, sel, arrayOf(fileName, "%SeestarS30Pro%")) > 0
+            } else {
+                val f = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "SeestarS30Pro/$fileName")
+                f.isFile && f.delete()
+            }
+        } catch (_: Throwable) { false }
+    }
+
+    private fun handlePost(out: BufferedOutputStream, path: String, b: JSONObject) {
+        when (path) {
+            "/api/discover" -> {
+                val t = (b.optDouble("timeout", 2.0) * 1000.0).toInt()
+                val prefs = context.getSharedPreferences("s30pro_prefs", Context.MODE_PRIVATE)
+                val lastHost = prefs.getString("last_host", null)
+                val lastPort = prefs.getInt("last_port", SEESTAR_ALPACA_PORT)
+                val report = discoverAlpacaServers(
+                    context = context,
+                    timeoutMs = t,
+                    lastHost = lastHost,
+                    lastPort = lastPort
+                )
+                return sendJson(out, report.toJson())
+            }
+            "/api/connect" -> {
+                val host = b.optString("host").trim()
+                val port = b.optInt("port", SEESTAR_ALPACA_PORT)
+                if (host.isEmpty()) throw IllegalArgumentException("Host / IP address is required")
+                cancelAllWatchers()
+                autoFocus.abort()
+                liveStack.clearAll()
+                val desc = session.attach(host, port, context = context)
+                context.getSharedPreferences("s30pro_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("last_host", host)
+                    .putInt("last_port", port)
+                    .apply()
+                synchronized(frameLock) { cachedFrames.clear(); cachedStats.clear(); cachedMeta.clear() }
+                frameSeqs.clear()
+                lastPullErrors.clear()
+                val connRes = if (b.optBoolean("connectDevices", true)) session.connectAll(true) else JSONObject()
+                return sendJson(out, JSONObject().put("session", desc).put("connected", connRes))
+            }
+            "/api/disconnect" -> {
+                cancelAllWatchers()
+                autoFocus.abort()
+                liveStack.clearAll()
+                session.detach()
+                synchronized(frameLock) { cachedFrames.clear(); cachedStats.clear(); cachedMeta.clear() }
+                lastPullErrors.clear()
+                return sendJson(out, JSONObject().put("session", session.describe()))
+            }
+            "/api/logs/clear" -> {
+                session.client?.clearLogs()
+                return sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/active" -> {
+                if (b.has("telescope")) session.activeTelescope = b.getInt("telescope")
+                if (b.has("camera")) session.activeCamera = b.getInt("camera")
+                if (b.has("focuser")) session.activeFocuser = b.getInt("focuser")
+                if (b.has("filterwheel")) session.activeFilterWheel = b.getInt("filterwheel")
+                if (b.has("switch")) session.activeSwitch = b.getInt("switch")
+                return sendJson(out, JSONObject().put("active", session.describe().getJSONObject("active")))
+            }
+            "/api/autofocus/abort" -> {
+                return sendJson(out, autoFocus.abort())
+            }
+            "/api/lx200/toggle" -> {
+                val enable = b.optBoolean("enabled", !lx200.running)
+                if (enable) lx200.start() else lx200.stop()
+                return sendJson(out, lx200.statusJson())
+            }
+            "/api/stack/start" -> {
+                val cam = b.optInt("cam", session.activeCamera)
+                val align = b.optBoolean("align", true)
+                val maxHfd = b.optDouble("maxHfd", 0.0)
+                val reset = b.optBoolean("reset", false)
+                val buf = liveStack.forCam(cam)
+                buf.start(align = align, maxHfd = maxHfd, reset = reset)
+                // Seed immediately with cached frame if user wants instant start and buffer empty
+                if (!buf.hasStack()) {
+                    val cached = synchronized(frameLock) {
+                        val img = cachedFrames[cam]
+                        val st = cachedStats[cam]
+                        if (img != null && st != null) Pair(img, st) else null
+                    }
+                    if (cached != null) buf.addFrame(cached.first, cached.second, lastExposureSec[cam] ?: 0.0)
+                }
+                return sendJson(out, buf.statusJson())
+            }
+            "/api/stack/stop" -> {
+                val cam = b.optInt("cam", session.activeCamera)
+                val buf = liveStack.forCam(cam)
+                buf.stop()
+                return sendJson(out, buf.statusJson())
+            }
+            "/api/stack/clear" -> {
+                val cam = b.optInt("cam", session.activeCamera)
+                val buf = liveStack.forCam(cam)
+                buf.clear()
+                return sendJson(out, buf.statusJson())
+            }
+            "/api/storage/delete" -> {
+                val name = b.optString("name").trim()
+                if (name.isEmpty() || name.contains('/') || name.contains('\\') || name.contains("..")) {
+                    throw IllegalArgumentException("Invalid file name")
+                }
+                val deleted = deleteSavedCapture(name)
+                return sendJson(out, JSONObject().put("ok", deleted))
+            }
+        }
+
+        val c = session.requireClient()
+        when (path) {
+            "/api/autofocus/start" -> {
+                val focNum = b.optInt("focuserNumber", session.activeFocuser)
+                val camNum = b.optInt("cameraNumber", focNum)
+                if (watchingFor(camNum).get()) {
+                    throw IllegalStateException("Camera $camNum is currently exposing. Abort or wait for exposure to finish before starting autofocus.")
+                }
+                val cfg = AutoFocusConfig(
+                    focuserNum = focNum,
+                    cameraNum = camNum,
+                    stepSize = max(1, min(500, b.optInt("stepSize", 20))),
+                    points = max(5, min(15, b.optInt("points", 7))),
+                    overshoot = max(0, min(500, b.optInt("overshoot", 45))),
+                    exposureSec = max(0.1, min(15.0, b.optDouble("exposure", 2.0))),
+                    gain = if (b.has("gain") && !b.isNull("gain")) b.optInt("gain", 80) else null,
+                    framesPerStep = max(1, min(3, b.optInt("framesPerStep", 1))),
+                    twoPass = b.optBoolean("twoPass", false)
+                )
+                sendJson(out, autoFocus.start(cfg))
+            }
+            "/api/telescope/goto" -> {
+                c.devicePut("telescope", session.activeTelescope, "slewtocoordinatesasync", mapOf("RightAscension" to b.getDouble("ra"), "Declination" to b.getDouble("dec")))
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/telescope/sync" -> {
+                c.devicePut("telescope", session.activeTelescope, "synctocoordinates", mapOf("RightAscension" to b.getDouble("ra"), "Declination" to b.getDouble("dec")))
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/telescope/tracking" -> {
+                c.devicePut("telescope", session.activeTelescope, "tracking", mapOf("Tracking" to b.optBoolean("enabled", true)))
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/telescope/park" -> {
+                c.devicePut("telescope", session.activeTelescope, "park")
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/telescope/unpark" -> {
+                c.devicePut("telescope", session.activeTelescope, "unpark")
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/telescope/abort" -> {
+                c.devicePut("telescope", session.activeTelescope, "abortslew")
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/telescope/moveaxis" -> {
+                c.devicePut("telescope", session.activeTelescope, "moveaxis", mapOf("Axis" to b.optInt("axis", 0), "Rate" to b.optDouble("rate", 0.0)))
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/telescope/pulseguide" -> {
+                c.devicePut("telescope", session.activeTelescope, "pulseguide", mapOf("Direction" to b.optInt("direction", 0), "Duration" to b.optInt("duration", 500)))
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/telescope/site" -> {
+                if (b.has("latitude") && !b.isNull("latitude")) {
+                    c.devicePut("telescope", session.activeTelescope, "sitelatitude", mapOf("SiteLatitude" to b.getDouble("latitude")))
+                }
+                if (b.has("longitude") && !b.isNull("longitude")) {
+                    c.devicePut("telescope", session.activeTelescope, "sitelongitude", mapOf("SiteLongitude" to b.getDouble("longitude")))
+                }
+                if (b.optBoolean("syncTime", false)) {
+                    c.devicePut("telescope", session.activeTelescope, "utcdate", mapOf("UTCDate" to Instant.now().toString()))
+                }
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/telescope/action" -> {
+                val res = c.devicePut("telescope", session.activeTelescope, "action", mapOf("Action" to b.getString("action"), "Parameters" to b.optString("parameters", "")))
+                sendJson(out, JSONObject().put("ok", true).put("result", res ?: ""))
+            }
+            "/api/camera/expose" -> {
+                val cam = b.optInt("deviceNumber", session.activeCamera)
+                if (autoFocus.activeCamera() == cam) {
+                    throw IllegalStateException("Autofocus is currently using camera $cam. Stop autofocus first.")
+                }
+                if (b.has("gain") && !b.isNull("gain")) {
+                    try { c.devicePut("camera", cam, "gain", mapOf("Gain" to b.getInt("gain"))) } catch (_: Throwable) {}
+                }
+                if (b.has("bin") && !b.isNull("bin")) {
+                    val bin = b.getInt("bin")
+                    try {
+                        c.devicePut("camera", cam, "binx", mapOf("BinX" to bin))
+                        c.devicePut("camera", cam, "biny", mapOf("BinY" to bin))
+                    } catch (_: Throwable) {}
+                }
+                val duration = max(0.01, min(300.0, b.optDouble("duration", 2.0)))
+                lastExposureSec[cam] = duration
+                c.devicePut("camera", cam, "startexposure", mapOf("Duration" to duration, "Light" to b.optBoolean("light", true)))
+                startExposureWatcher(cam, duration)
+                sendJson(out, JSONObject().put("ok", true).put("cam", cam).put("duration", duration))
+            }
+            "/api/camera/abort" -> {
+                val cam = b.optInt("deviceNumber", session.activeCamera)
+                genFor(cam).incrementAndGet()
+                watchingFor(cam).set(false)
+                c.devicePut("camera", cam, "abortexposure")
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/focuser/move" -> {
+                if (autoFocus.isRunning()) throw IllegalStateException("Autofocus is running. Stop AF before manual focuser move.")
+                c.devicePut("focuser", b.optInt("deviceNumber", session.activeFocuser), "move", mapOf("Position" to b.getInt("position")))
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/focuser/halt" -> {
+                if (autoFocus.isRunning()) autoFocus.abort()
+                c.devicePut("focuser", b.optInt("deviceNumber", session.activeFocuser), "halt")
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/filterwheel/position" -> {
+                if (autoFocus.isRunning()) throw IllegalStateException("Autofocus is running. Stop AF before changing filters.")
+                c.devicePut("filterwheel", session.activeFilterWheel, "position", mapOf("Position" to b.getInt("position")))
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            "/api/switch/set" -> {
+                val id = b.optInt("id", 0)
+                if (b.has("value")) {
+                    c.devicePut("switch", session.activeSwitch, "setswitchvalue", mapOf("Id" to id, "Value" to b.getDouble("value")))
+                } else {
+                    c.devicePut("switch", session.activeSwitch, "setswitch", mapOf("Id" to id, "State" to b.optBoolean("state", false)))
+                }
+                sendJson(out, JSONObject().put("ok", true))
+            }
+            else -> sendJson(out, JSONObject().put("error", "Unknown POST: $path"), "404 Not Found")
+        }
+    }
+}
+
+internal data class ParsedHttpRequest(
+    val method: String,
+    val target: String,
+    val headers: Map<String, String>,
+    val body: ByteArray
+)
+
+internal fun readHttpRequest(inp: BufferedInputStream): ParsedHttpRequest? {
+    fun readLine(): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val c = inp.read()
+            if (c == -1) return if (sb.isEmpty()) null else sb.toString()
+            if (c == '\n'.code) break
+            if (c != '\r'.code) sb.append(c.toChar())
+        }
+        return sb.toString()
+    }
+    val reqLine = readLine() ?: return null
+    val tokens = reqLine.split(' ')
+    if (tokens.size < 2) return null
+    val headers = HashMap<String, String>()
+    while (true) {
+        val line = readLine() ?: break
+        if (line.isEmpty()) break
+        val colon = line.indexOf(':')
+        if (colon > 0) {
+            headers[line.substring(0, colon).trim().lowercase(Locale.ROOT)] = line.substring(colon + 1).trim()
+        }
+    }
+    val len = headers["content-length"]?.toIntOrNull() ?: 0
+    if (len < 0 || len > 16 * 1024 * 1024) return null
+    val body = ByteArray(len)
+    var read = 0
+    while (read < len) {
+        val n = inp.read(body, read, len - read)
+        if (n <= 0) break
+        read += n
+    }
+    return ParsedHttpRequest(tokens[0].uppercase(Locale.ROOT), tokens[1], headers, body)
+}
