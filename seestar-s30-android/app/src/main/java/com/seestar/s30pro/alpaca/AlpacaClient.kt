@@ -655,12 +655,45 @@ class AlpacaClient(
     private val bayerCache = ConcurrentHashMap<Int, String>()
     private val bayerChecked = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
     private val fastReadoutCache = ConcurrentHashMap<Int, Boolean>()
+    private val maxBinCache = ConcurrentHashMap<Int, Int>()
+    private val maxBinChecked = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
+    private val supportedActionsCache = ConcurrentHashMap<String, List<String>>()
 
     fun queryCanFastReadout(deviceNum: Int): Boolean {
         fastReadoutCache[deviceNum]?.let { return it }
         val ok = safeGet("camera", deviceNum, "canfastreadout", false) == true
         fastReadoutCache[deviceNum] = ok
         return ok
+    }
+
+    fun queryMaxBin(deviceNum: Int): Int? {
+        if (maxBinChecked.contains(deviceNum)) return maxBinCache[deviceNum]
+        val bx = (safeGet("camera", deviceNum, "maxbinx", null) as? Number)?.toInt()?.takeIf { it >= 1 }
+        val by = (safeGet("camera", deviceNum, "maxbiny", null) as? Number)?.toInt()?.takeIf { it >= 1 }
+        val maxBin = when {
+            bx != null && by != null -> minOf(bx, by)
+            bx != null -> bx
+            by != null -> by
+            else -> null
+        }
+        maxBinChecked.add(deviceNum)
+        if (maxBin != null) maxBinCache[deviceNum] = maxBin
+        return maxBin
+    }
+
+    fun querySupportedActions(type: String, deviceNum: Int): List<String> {
+        val key = "${type.lowercase(Locale.ROOT)}:$deviceNum"
+        supportedActionsCache[key]?.let { return it }
+        val raw = safeGet(type, deviceNum, "supportedactions", null)
+        val list = ArrayList<String>()
+        if (raw is JSONArray) {
+            for (i in 0 until raw.length()) {
+                val item = raw.optString(i).trim()
+                if (item.isNotEmpty()) list.add(item)
+            }
+        }
+        supportedActionsCache[key] = list
+        return list
     }
 
     fun queryBayerPattern(deviceNum: Int, defaultSeestarGrbg: Boolean = false): String? {
@@ -861,7 +894,25 @@ class AlpacaClient(
         private var inp: java.io.BufferedInputStream? = null
         private var out: BufferedOutputStream? = null
         private var scratchBuf = ByteArray(0)
-        private var keepAliveDead = false
+        @Volatile private var keepAliveDead = false
+        @Volatile private var pollCloseOnly = false
+        @Volatile private var keepAliveDeadReason: String? = null
+        private var consecutiveFailures = 0
+        private var serverCloseCount = 0
+        private var servedOnSocket = 0
+
+        fun isKeepAliveActive(): Boolean = !keepAliveDead && !pollCloseOnly
+        fun keepAliveFailureReason(): String? = keepAliveDeadReason
+
+        @Synchronized
+        fun resetKeepAlive() {
+            keepAliveDead = false
+            pollCloseOnly = false
+            keepAliveDeadReason = null
+            consecutiveFailures = 0
+            serverCloseCount = 0
+            servedOnSocket = 0
+        }
 
         @Synchronized
         fun close() {
@@ -869,15 +920,16 @@ class AlpacaClient(
             socket = null
             inp = null
             out = null
+            servedOnSocket = 0
         }
 
-        private fun ensureConnected(timeoutMs: Int = 5000): Pair<java.io.BufferedInputStream, BufferedOutputStream> {
+        private fun ensureConnected(timeoutMs: Int = 5000): Triple<java.io.BufferedInputStream, BufferedOutputStream, Boolean> {
             val s = socket
             val i = inp
             val o = out
             if (s != null && i != null && o != null && !s.isClosed && s.isConnected) {
                 s.soTimeout = timeoutMs
-                return i to o
+                return Triple(i, o, true)
             }
             close()
             val net = wifiNetwork
@@ -893,7 +945,8 @@ class AlpacaClient(
             val ni = java.io.BufferedInputStream(ns.getInputStream(), 65536)
             val no = BufferedOutputStream(ns.getOutputStream(), 4096)
             socket = ns; inp = ni; out = no
-            return ni to no
+            servedOnSocket = 0
+            return Triple(ni, no, false)
         }
 
         private fun readAsciiLine(stream: java.io.BufferedInputStream): String? {
@@ -912,7 +965,8 @@ class AlpacaClient(
             val contentType: String,
             val body: ByteArray,
             val bodyLen: Int,
-            val closeRequested: Boolean
+            val closeRequested: Boolean,
+            val reusedSocket: Boolean
         )
 
         private fun doKeepAliveGet(path: String, accept: String, timeoutMs: Int, useScratch: Boolean): RawHttpResp {
@@ -921,11 +975,13 @@ class AlpacaClient(
                 "Host: $host:$port\r\n" +
                 "Accept: $accept\r\n" +
                 "Connection: keep-alive\r\n\r\n"
-            val (ni, no) = ensureConnected(timeoutMs)
+            val (ni, no, reused) = ensureConnected(timeoutMs)
             no.write(req.toByteArray(Charsets.US_ASCII))
             no.flush()
 
-            val statusLine = readAsciiLine(ni) ?: throw java.io.EOFException("Keep-alive EOF")
+            val statusLine = readAsciiLine(ni) ?: throw java.io.EOFException(
+                if (reused) "Keep-alive EOF on reused socket" else "Keep-alive EOF"
+            )
             val parts = statusLine.split(' ')
             val status = parts.getOrNull(1)?.toIntOrNull() ?: 0
             var contentLen = -1
@@ -968,8 +1024,8 @@ class AlpacaClient(
                     readAsciiLine(ni) // chunk CRLF
                 }
                 val bytes = baos.toByteArray()
-                if (shouldClose) close()
-                return RawHttpResp(status, contentType, bytes, bytes.size, shouldClose)
+                if (shouldClose) close() else servedOnSocket++
+                return RawHttpResp(status, contentType, bytes, bytes.size, shouldClose, reused)
             }
 
             if (contentLen in 0..(64 * 1024 * 1024)) {
@@ -985,8 +1041,8 @@ class AlpacaClient(
                     if (n < 0) throw java.io.EOFException("Short body $off/$contentLen")
                     off += n
                 }
-                if (shouldClose) close()
-                return RawHttpResp(status, contentType, dst, contentLen, shouldClose)
+                if (shouldClose) close() else servedOnSocket++
+                return RawHttpResp(status, contentType, dst, contentLen, shouldClose, reused)
             }
 
             // Unknown content length: read to EOF and close socket
@@ -999,22 +1055,51 @@ class AlpacaClient(
             }
             close()
             val bytes = baos.toByteArray()
-            return RawHttpResp(status, contentType, bytes, bytes.size, true)
+            return RawHttpResp(status, contentType, bytes, bytes.size, true, reused)
+        }
+
+        private fun recordPollFailure(reason: String, immediateDisable: Boolean = false) {
+            consecutiveFailures++
+            if (immediateDisable || consecutiveFailures >= 2) {
+                keepAliveDead = true
+                keepAliveDeadReason = reason
+            }
         }
 
         /** Fast `imageready` poll; returns null if caller should fall back to Connection: close. */
         @Synchronized
         fun pollImageReady(deviceNum: Int): Boolean? {
-            if (keepAliveDead) return null
+            if (keepAliveDead || pollCloseOnly) return null
             val path = "/api/v1/camera/$deviceNum/imageready"
+            val hadServed = servedOnSocket > 0
             return try {
                 val resp = doKeepAliveGet(path, "application/json", 2500, useScratch = false)
-                if (resp.status !in 200..299) return null
+                if (resp.status !in 200..299) {
+                    close()
+                    recordPollFailure("HTTP ${resp.status} on keep-alive poll")
+                    return null
+                }
+                if (resp.closeRequested) {
+                    serverCloseCount++
+                    if (serverCloseCount >= 2) {
+                        pollCloseOnly = true
+                        keepAliveDeadReason = "Server responds with Connection: close"
+                    }
+                } else {
+                    serverCloseCount = 0
+                    consecutiveFailures = 0
+                }
                 val data = JSONObject(String(resp.body, 0, resp.bodyLen, Charsets.UTF_8))
                 if (data.optInt("ErrorNumber", 0) != 0) return false
                 data.optBoolean("Value", false)
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                val msg = e.message ?: e.javaClass.simpleName
+                val eofAfterOne = hadServed && e is java.io.EOFException
                 close()
+                recordPollFailure(
+                    if (eofAfterOne) "Server closed keep-alive socket after 1 request" else msg,
+                    immediateDisable = eofAfterOne
+                )
                 null
             }
         }
@@ -1025,9 +1110,15 @@ class AlpacaClient(
             if (keepAliveDead) return null
             val path = "/api/v1/camera/$deviceNum/imagearray"
             val t0 = System.currentTimeMillis()
+            val hadServed = servedOnSocket > 0
             return try {
                 val resp = doKeepAliveGet(path, "application/imagebytes, application/json", 20000, useScratch = true)
-                if (resp.status !in 200..299) return null
+                if (resp.status !in 200..299) {
+                    close()
+                    recordPollFailure("HTTP ${resp.status} on imagearray")
+                    return null
+                }
+                consecutiveFailures = 0
                 val raw = resp.body
                 val len = resp.bodyLen
                 val wantsBinary = resp.contentType.contains("imagebytes") || (len >= 44 && raw[0] != '{'.code.toByte())
@@ -1043,8 +1134,14 @@ class AlpacaClient(
                 val img = FitsUtils.decodeImageBytesFast(raw, len, maxDim, bayerHint)
                 val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 FastFrameResult(img, len, rawW.coerceAtLeast(img.width), rawH.coerceAtLeast(img.height), dt)
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                val msg = e.message ?: e.javaClass.simpleName
+                val eofAfterOne = hadServed && e is java.io.EOFException
                 close()
+                recordPollFailure(
+                    if (eofAfterOne) "Server closed keep-alive socket after 1 request" else msg,
+                    immediateDisable = eofAfterOne
+                )
                 null
             }
         }

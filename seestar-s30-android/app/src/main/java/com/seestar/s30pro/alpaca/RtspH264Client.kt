@@ -89,13 +89,35 @@ object RtspProtocol {
                 headers[line.substring(0, colon).trim().lowercase(Locale.ROOT)] = line.substring(colon + 1).trim()
             }
         }
+        val hasContentLen = headers.containsKey("content-length")
         val contentLen = headers["content-length"]?.toIntOrNull() ?: 0
-        val body = if (contentLen > 0 && contentLen <= 256 * 1024) {
-            val buf = ByteArray(contentLen)
-            readFully(inp, buf, 0, contentLen)
-            String(buf, Charsets.UTF_8)
-        } else {
-            ""
+        val contentType = headers["content-type"] ?: ""
+        val body = when {
+            contentLen > 0 && contentLen <= 256 * 1024 -> {
+                val buf = ByteArray(contentLen)
+                readFully(inp, buf, 0, contentLen)
+                String(buf, Charsets.UTF_8)
+            }
+            !hasContentLen && contentType.contains("sdp", ignoreCase = true) -> {
+                val baos = ByteArrayOutputStream(1024)
+                val tmp = ByteArray(1024)
+                while (baos.size() < 256 * 1024) {
+                    try {
+                        val n = inp.read(tmp, 0, minOf(tmp.size, 256 * 1024 - baos.size()))
+                        if (n <= 0) break
+                        baos.write(tmp, 0, n)
+                        if (inp.available() == 0 && baos.size() > 0) {
+                            val soFar = String(baos.toByteArray(), Charsets.UTF_8)
+                            if (soFar.contains("\nm=") || soFar.contains("\rm=")) break
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {
+                        if (baos.size() > 0) break
+                        throw java.net.SocketTimeoutException("Timed out reading RTSP SDP body")
+                    }
+                }
+                String(baos.toByteArray(), Charsets.UTF_8)
+            }
+            else -> ""
         }
         return RtspResponse(statusCode, firstLine, headers, body)
     }
@@ -132,6 +154,45 @@ object RtspProtocol {
         }
     }
 
+    /**
+     * Joins relative SDP `a=control:` values onto `baseUrl` and rewrites mismatched authorities
+     * (e.g. ZWO Station-mode firmware emitting hardcoded `10.0.0.1` instead of the real IP).
+     */
+    fun rewriteControlUrl(rawControl: String, baseUrl: String): String {
+        val c = rawControl.trim()
+        if (c.isEmpty() || c == "*") return baseUrl
+        if (c.startsWith("rtsp://", ignoreCase = true)) {
+            val baseSchemeEnd = baseUrl.indexOf("://")
+            val ctrlSchemeEnd = c.indexOf("://")
+            if (baseSchemeEnd >= 0 && ctrlSchemeEnd >= 0) {
+                val baseAfter = baseUrl.substring(baseSchemeEnd + 3)
+                val baseAuthority = baseAfter.substringBefore('/').substringBefore('?')
+                val ctrlAfter = c.substring(ctrlSchemeEnd + 3)
+                val slashIdx = ctrlAfter.indexOf('/')
+                val qIdx = ctrlAfter.indexOf('?')
+                val pathStart = when {
+                    slashIdx >= 0 && qIdx >= 0 -> minOf(slashIdx, qIdx)
+                    slashIdx >= 0 -> slashIdx
+                    qIdx >= 0 -> qIdx
+                    else -> ctrlAfter.length
+                }
+                val ctrlPathAndQuery = ctrlAfter.substring(pathStart)
+                return "rtsp://$baseAuthority$ctrlPathAndQuery"
+            }
+            return c
+        }
+        val cleanBase = baseUrl.substringBefore('?').trimEnd('/')
+        return "$cleanBase/${c.trimStart('/')}"
+    }
+
+    fun parseInterleavedChannel(transportHeader: String?): Pair<Int, Int>? {
+        val raw = transportHeader ?: return null
+        val m = Regex("interleaved\\s*=\\s*(\\d+)(?:\\s*-\\s*(\\d+))?", RegexOption.IGNORE_CASE).find(raw) ?: return null
+        val rtp = m.groupValues[1].toIntOrNull() ?: return null
+        val rtcp = m.groupValues.getOrNull(2)?.toIntOrNull() ?: (rtp + 1)
+        return rtp to rtcp
+    }
+
     fun parseSdp(sdp: String, baseUrl: String): SdpVideoInfo? {
         var inVideo = false
         var payloadType = -1
@@ -166,11 +227,7 @@ object RtspProtocol {
             } else if (line.startsWith("a=control:")) {
                 val c = line.substringAfter("a=control:").trim()
                 if (c.isNotEmpty() && c != "*") {
-                    control = when {
-                        c.startsWith("rtsp://", ignoreCase = true) -> c
-                        baseUrl.endsWith("/") -> baseUrl + c.trimStart('/')
-                        else -> "$baseUrl/${c.trimStart('/')}"
-                    }
+                    control = rewriteControlUrl(c, baseUrl)
                 }
             } else if (line.startsWith("a=fmtp:")) {
                 val spropMatch = Regex("sprop-parameter-sets=([^;\\s]+)", RegexOption.IGNORE_CASE).find(line)
@@ -184,7 +241,7 @@ object RtspProtocol {
                     }
                 }
             } else if (line.startsWith("a=framesize:") || line.startsWith("a=x-dimensions:")) {
-                val m = Regex("(\\d{3,4})\\s*[xX,]\\s*(\\d{3,4})").find(line)
+                val m = Regex("(\\d{3,4})\\s*[-xX,]\\s*(\\d{3,4})").find(line)
                 if (m != null) {
                     width = m.groupValues[1].toIntOrNull() ?: 0
                     height = m.groupValues[2].toIntOrNull() ?: 0
@@ -217,6 +274,13 @@ object RtspProtocol {
     private val ANNEX_B = byteArrayOf(0, 0, 0, 1)
 
     fun withAnnexB(nal: ByteArray, offset: Int = 0, len: Int = nal.size - offset): ByteArray {
+        val has4 = len >= 4 && nal[offset] == 0.toByte() && nal[offset + 1] == 0.toByte() &&
+            nal[offset + 2] == 0.toByte() && nal[offset + 3] == 1.toByte()
+        val has3 = !has4 && len >= 3 && nal[offset] == 0.toByte() && nal[offset + 1] == 0.toByte() &&
+            nal[offset + 2] == 1.toByte()
+        if (has4 || has3) {
+            return nal.copyOfRange(offset, offset + len)
+        }
         val out = ByteArray(4 + len)
         out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 1
         System.arraycopy(nal, offset, out, 4, len)
@@ -328,13 +392,57 @@ object RtspProtocol {
     }
 }
 
+data class RtspProbeResult(
+    val open: Boolean,
+    val host: String,
+    val port: Int,
+    val url: String,
+    val statusCode: Int = 0,
+    val statusLine: String = "",
+    val codec: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val spsPresent: Boolean = false,
+    val ppsPresent: Boolean = false,
+    val controlUrl: String = "",
+    val latencyMs: Long = 0,
+    val error: String = ""
+) {
+    fun toJson(): org.json.JSONObject = org.json.JSONObject().apply {
+        put("open", open)
+        put("host", host)
+        put("port", port)
+        put("url", url)
+        put("statusCode", statusCode)
+        put("statusLine", statusLine)
+        put("codec", codec)
+        put("width", width)
+        put("height", height)
+        put("spsPresent", spsPresent)
+        put("ppsPresent", ppsPresent)
+        put("controlUrl", controlUrl)
+        put("latencyMs", latencyMs)
+        put("error", error)
+    }
+}
+
 /**
- * Probes whether a Seestar RTSP live video port (4554 Tele / 4555 Wide) is currently serving.
+ * Probes a Seestar RTSP live video port (4554 Tele / 4555 Wide) via TCP -> OPTIONS -> DESCRIBE
+ * and returns detailed diagnostics including exact socket/HTTP error and parsed SDP video metadata.
  * Note: ZWO firmware enables RTSP in Scenery/Landscape and Solar System modes (not Stargazing mode).
  */
-fun probeRtspServer(host: String, port: Int, wifiNetwork: Network? = null, timeoutMs: Int = 450): Boolean {
-    val sock = if (wifiNetwork != null && host != "127.0.0.1" && !host.equals("localhost", true)) {
-        runCatching { wifiNetwork.socketFactory.createSocket() }.getOrElse { Socket() }
+fun diagnoseRtspServer(
+    host: String,
+    port: Int,
+    wifiNetwork: Network? = null,
+    timeoutMs: Int = 1500,
+    path: String = "/stream"
+): RtspProbeResult {
+    val url = "rtsp://$host:$port$path"
+    val t0 = System.currentTimeMillis()
+    val net = wifiNetwork
+    val sock = if (net != null && host != "127.0.0.1" && !host.equals("localhost", true)) {
+        runCatching { net.socketFactory.createSocket() }.getOrElse { Socket() }
     } else {
         Socket()
     }
@@ -342,18 +450,77 @@ fun probeRtspServer(host: String, port: Int, wifiNetwork: Network? = null, timeo
         sock.soTimeout = timeoutMs
         sock.connect(InetSocketAddress(host, port), timeoutMs)
         val out = sock.getOutputStream()
-        val inp = BufferedInputStream(sock.getInputStream())
-        val req = "OPTIONS rtsp://$host:$port/stream RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: SeestarS30Pro\r\n\r\n"
-        out.write(req.toByteArray(Charsets.US_ASCII))
+        val inp = BufferedInputStream(sock.getInputStream(), 16384)
+        val optReq = "OPTIONS $url RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: SeestarS30Pro/3.7\r\n\r\n"
+        out.write(optReq.toByteArray(Charsets.US_ASCII))
         out.flush()
-        val resp = RtspProtocol.readResponse(inp)
-        resp.statusCode in 200..299 || resp.statusCode == 401
-    } catch (_: Throwable) {
-        false
+        val optResp = RtspProtocol.readResponse(inp)
+        val dtMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        if (optResp.statusCode == 401) {
+            return RtspProbeResult(
+                open = true, host = host, port = port, url = url,
+                statusCode = optResp.statusCode, statusLine = optResp.statusLine,
+                latencyMs = dtMs, error = "RTSP requires authentication (401)"
+            )
+        }
+        if (optResp.statusCode !in 200..299) {
+            return RtspProbeResult(
+                open = false, host = host, port = port, url = url,
+                statusCode = optResp.statusCode, statusLine = optResp.statusLine,
+                latencyMs = dtMs, error = "OPTIONS failed: ${optResp.statusLine}"
+            )
+        }
+        // Try DESCRIBE to expose exact SDP codec/dimensions/control URL
+        val descReq = "DESCRIBE $url RTSP/1.0\r\nCSeq: 2\r\nAccept: application/sdp\r\nUser-Agent: SeestarS30Pro/3.7\r\n\r\n"
+        out.write(descReq.toByteArray(Charsets.US_ASCII))
+        out.flush()
+        val descResp = RtspProtocol.readResponse(inp)
+        val totalMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        if (descResp.statusCode !in 200..299) {
+            return RtspProbeResult(
+                open = true, host = host, port = port, url = url,
+                statusCode = descResp.statusCode, statusLine = descResp.statusLine,
+                latencyMs = totalMs, error = "DESCRIBE failed: ${descResp.statusLine}"
+            )
+        }
+        val sdp = RtspProtocol.parseSdp(descResp.body, url)
+        if (sdp == null) {
+            return RtspProbeResult(
+                open = true, host = host, port = port, url = url,
+                statusCode = descResp.statusCode, statusLine = descResp.statusLine,
+                latencyMs = totalMs, error = "SDP missing video track (${descResp.body.length} B body)"
+            )
+        }
+        RtspProbeResult(
+            open = true,
+            host = host,
+            port = port,
+            url = url,
+            statusCode = descResp.statusCode,
+            statusLine = descResp.statusLine,
+            codec = sdp.codec,
+            width = sdp.width,
+            height = sdp.height,
+            spsPresent = sdp.spsBytes != null,
+            ppsPresent = sdp.ppsBytes != null,
+            controlUrl = sdp.controlUrl ?: url,
+            latencyMs = totalMs,
+            error = if (sdp.codec != "H264") "Unsupported codec: ${sdp.codec}" else ""
+        )
+    } catch (e: Throwable) {
+        val dtMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+        RtspProbeResult(
+            open = false, host = host, port = port, url = url,
+            latencyMs = dtMs, error = reason
+        )
     } finally {
         runCatching { sock.close() }
     }
 }
+
+fun probeRtspServer(host: String, port: Int, wifiNetwork: Network? = null, timeoutMs: Int = 1000): Boolean =
+    diagnoseRtspServer(host, port, wifiNetwork, timeoutMs).open
 
 data class RtspFrame(
     val jpeg: ByteArray,
@@ -364,7 +531,8 @@ data class RtspFrame(
 )
 
 /**
- * Pure Android-SDK RTSP (TCP interleaved RTP) -> MediaCodec hardware H.264 decoder -> JPEG stream.
+ * Pure Android-SDK RTSP (TCP interleaved RTP with automatic UDP fallback on 461) ->
+ * MediaCodec hardware H.264 decoder -> JPEG stream.
  * Zero external Gradle dependencies (keeps android.useAndroidX=false and tiny APK size).
  */
 class RtspStreamRunner(
@@ -377,10 +545,35 @@ class RtspStreamRunner(
 ) {
     private val stopFlag = AtomicBoolean(false)
     @Volatile private var activeSocket: Socket? = null
+    @Volatile private var activeUdpSocket: java.net.DatagramSocket? = null
+    @Volatile private var activeRtcpSocket: java.net.DatagramSocket? = null
+    @Volatile var activeTransport: String = "tcp"
+        private set
 
     fun stop() {
         stopFlag.set(true)
         runCatching { activeSocket?.close() }
+        runCatching { activeUdpSocket?.close() }
+        runCatching { activeRtcpSocket?.close() }
+    }
+
+    private fun openUdpPair(): Pair<java.net.DatagramSocket, java.net.DatagramSocket?> {
+        for (attempt in 0 until 8) {
+            var rtp: java.net.DatagramSocket? = null
+            try {
+                rtp = java.net.DatagramSocket(0)
+                val p = rtp.localPort
+                if (p % 2 == 0) {
+                    val rtcp = runCatching { java.net.DatagramSocket(p + 1) }.getOrNull()
+                    return rtp to rtcp
+                }
+                rtp.close()
+            } catch (_: Throwable) {
+                runCatching { rtp?.close() }
+            }
+        }
+        val fallback = java.net.DatagramSocket(0)
+        return fallback to null
     }
 
     fun stream(onFrame: (RtspFrame) -> Boolean) {
@@ -394,27 +587,30 @@ class RtspStreamRunner(
         activeSocket = sock
         var codec: MediaCodec? = null
         var sessionId: String? = null
-        var out: OutputStream? = null
+        var outStream: OutputStream? = null
+        var udpRtp: java.net.DatagramSocket? = null
+        var udpRtcp: java.net.DatagramSocket? = null
         var cseq = 1
 
         try {
             sock.tcpNoDelay = true
             sock.soTimeout = 3500
             sock.receiveBufferSize = 256 * 1024
-            sock.connect(InetSocketAddress(host, port), 2000)
+            sock.connect(InetSocketAddress(host, port), 2500)
             val inp = BufferedInputStream(sock.getInputStream(), 65536)
-            out = sock.getOutputStream()
+            val out = sock.getOutputStream()
+            outStream = out
 
             fun sendReq(method: String, target: String, extraHeaders: String = ""): RtspProtocol.RtspResponse {
                 val sb = StringBuilder()
                 sb.append("$method $target RTSP/1.0\r\n")
                 sb.append("CSeq: ${cseq++}\r\n")
-                sb.append("User-Agent: SeestarS30Pro/3.6\r\n")
+                sb.append("User-Agent: SeestarS30Pro/3.7\r\n")
                 if (sessionId != null) sb.append("Session: $sessionId\r\n")
                 if (extraHeaders.isNotEmpty()) sb.append(extraHeaders)
                 sb.append("\r\n")
-                out!!.write(sb.toString().toByteArray(Charsets.US_ASCII))
-                out!!.flush()
+                out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                out.flush()
                 return RtspProtocol.readResponse(inp)
             }
 
@@ -432,26 +628,46 @@ class RtspStreamRunner(
                 throw IllegalStateException("Unsupported RTSP codec: ${sdp.codec} (expected H264)")
             }
 
-            // 3. SETUP (TCP interleaved on channels 0/1 for reliable Wi-Fi delivery)
+            // 3. SETUP (TCP interleaved preferred; auto-fallback to UDP unicast on 461 Unsupported Transport)
             val setupTarget = sdp.controlUrl ?: url
-            val setup = sendReq("SETUP", setupTarget, "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n")
+            var setup = sendReq("SETUP", setupTarget, "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n")
+            var useUdp = false
+            var rtpInterleavedCh = 0
+            if (setup.statusCode == 461) {
+                val pair = openUdpPair()
+                udpRtp = pair.first
+                udpRtcp = pair.second
+                activeUdpSocket = udpRtp
+                activeRtcpSocket = udpRtcp
+                udpRtp.receiveBufferSize = 512 * 1024
+                udpRtp.soTimeout = 4000
+                val clientPort = udpRtp.localPort
+                setup = sendReq("SETUP", setupTarget, "Transport: RTP/AVP;unicast;client_port=$clientPort-${clientPort + 1}\r\n")
+                useUdp = true
+                activeTransport = "udp"
+            } else {
+                activeTransport = "tcp"
+            }
             if (setup.statusCode !in 200..299) {
                 throw IllegalStateException("RTSP SETUP failed: ${setup.statusLine}")
+            }
+            if (!useUdp) {
+                rtpInterleavedCh = RtspProtocol.parseInterleavedChannel(setup.headers["transport"])?.first ?: 0
             }
             sessionId = RtspProtocol.extractSessionId(setup.headers["session"])
             val keepAliveMs = (RtspProtocol.extractSessionTimeoutSec(setup.headers["session"]) * 500L).coerceIn(10_000L, 45_000L)
 
-            // 4. Configure hardware H.264 MediaCodec decoder
+            // 4. Configure hardware H.264 MediaCodec decoder (let vendor pick native YUV420 output for getOutputImage)
             val initW = if (sdp.width > 0) sdp.width else 1080
             val initH = if (sdp.height > 0) sdp.height else 1920
             val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, initW, initH)
-            if (sdp.spsBytes != null) fmt.setByteBuffer("csd-0", ByteBuffer.wrap(RtspProtocol.withAnnexB(sdp.spsBytes)))
-            if (sdp.ppsBytes != null) fmt.setByteBuffer("csd-1", ByteBuffer.wrap(RtspProtocol.withAnnexB(sdp.ppsBytes)))
-            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+            sdp.spsBytes?.let { fmt.setByteBuffer("csd-0", ByteBuffer.wrap(RtspProtocol.withAnnexB(it))) }
+            sdp.ppsBytes?.let { fmt.setByteBuffer("csd-1", ByteBuffer.wrap(RtspProtocol.withAnnexB(it))) }
+            val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
                 configure(fmt, null, null, 0)
                 start()
             }
+            codec = decoder
 
             // 5. PLAY
             val play = sendReq("PLAY", url, "Range: npt=0.000-\r\n")
@@ -461,28 +677,28 @@ class RtspStreamRunner(
 
             val info = MediaCodec.BufferInfo()
             var nv21Scratch = ByteArray(0)
+            val rowScratch = RowScratch()
             val jpgOut = ByteArrayOutputStream(128 * 1024)
             var spsCache: ByteArray? = sdp.spsBytes
             var ppsCache: ByteArray? = sdp.ppsBytes
-            var seenConfigOrKey = sdp.spsBytes != null && sdp.ppsBytes != null
+            var configFed = sdp.spsBytes != null && sdp.ppsBytes != null
+            var seenConfigOrKey = configFed
             var lastKeepAliveMs = System.currentTimeMillis()
             val rtpScratch = ByteArray(65536)
 
             fun drainOutput(): Boolean {
                 while (!stopFlag.get()) {
-                    val outIdx = codec!!.dequeueOutputBuffer(info, 0L)
-                    if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER || outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED || outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
-                        if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) break
-                        continue
-                    }
+                    val outIdx = decoder.dequeueOutputBuffer(info, 0L)
+                    if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) break
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
                     if (outIdx < 0) break
                     val tEnc0 = System.currentTimeMillis()
                     var keepGoing = true
                     try {
-                        val img = codec!!.getOutputImage(outIdx)
+                        val img = decoder.getOutputImage(outIdx)
                         if (img != null) {
                             try {
-                                val (nv21, outW, outH, medU16) = yuv420ImageToNv21(img, maxDim, nv21Scratch)
+                                val (nv21, outW, outH, medU16) = yuv420ImageToNv21(img, maxDim, nv21Scratch, rowScratch)
                                 nv21Scratch = nv21
                                 jpgOut.reset()
                                 YuvImage(nv21, ImageFormat.NV21, outW, outH, null)
@@ -494,7 +710,7 @@ class RtspStreamRunner(
                             }
                         }
                     } finally {
-                        codec!!.releaseOutputBuffer(outIdx, false)
+                        decoder.releaseOutputBuffer(outIdx, false)
                     }
                     if (!keepGoing) {
                         stopFlag.set(true)
@@ -507,17 +723,21 @@ class RtspStreamRunner(
             fun feedNal(nalAnnexB: ByteArray, nalType: Int, ptsUs: Long) {
                 if (nalType == 7) { spsCache = nalAnnexB; return }
                 if (nalType == 8) { ppsCache = nalAnnexB; return }
-                if (nalType == 5 && !seenConfigOrKey && spsCache != null && ppsCache != null) {
-                    val s = spsCache!!
-                    val p = ppsCache!!
-                    queueInput(codec!!, if (s.size >= 4 && s[0] == 0.toByte() && s[1] == 0.toByte()) s else RtspProtocol.withAnnexB(s), ptsUs, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
-                    queueInput(codec!!, if (p.size >= 4 && p[0] == 0.toByte() && p[1] == 0.toByte()) p else RtspProtocol.withAnnexB(p), ptsUs, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
-                    seenConfigOrKey = true
+                if (nalType == 5 && !configFed) {
+                    val s = spsCache
+                    val p = ppsCache
+                    if (s != null && p != null) {
+                        queueInput(decoder, RtspProtocol.withAnnexB(s), ptsUs, MediaCodec.BUFFER_FLAG_CODEC_CONFIG, timeoutUs = 20_000L)
+                        queueInput(decoder, RtspProtocol.withAnnexB(p), ptsUs, MediaCodec.BUFFER_FLAG_CODEC_CONFIG, timeoutUs = 20_000L)
+                        configFed = true
+                        seenConfigOrKey = true
+                    }
                 }
                 if (!seenConfigOrKey && nalType != 5) return
                 if (nalType == 5) seenConfigOrKey = true
                 val flags = if (nalType == 5) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                queueInput(codec!!, nalAnnexB, ptsUs, flags)
+                val timeoutUs = if (nalType == 5) 20_000L else 8_000L
+                queueInput(decoder, nalAnnexB, ptsUs, flags, timeoutUs = timeoutUs)
             }
 
             val depack = RtspProtocol.RtpH264Depacketizer { nalAnnexB, nalType, ptsUs ->
@@ -527,59 +747,83 @@ class RtspStreamRunner(
                 }
             }
 
-            // 6. Interleaved RTP receive loop
-            sock.soTimeout = 4000
-            while (!stopFlag.get()) {
-                val now = System.currentTimeMillis()
-                if (now - lastKeepAliveMs > keepAliveMs) {
-                    lastKeepAliveMs = now
-                    runCatching {
-                        val ka = "GET_PARAMETER $url RTSP/1.0\r\nCSeq: ${cseq++}\r\nSession: ${sessionId ?: ""}\r\n\r\n"
-                        out.write(ka.toByteArray(Charsets.US_ASCII))
-                        out.flush()
+            // 6. Receive loop (UDP unicast or TCP interleaved)
+            if (useUdp && udpRtp != null) {
+                val pkt = java.net.DatagramPacket(rtpScratch, rtpScratch.size)
+                while (!stopFlag.get()) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastKeepAliveMs > keepAliveMs) {
+                        lastKeepAliveMs = now
+                        runCatching {
+                            val ka = "GET_PARAMETER $url RTSP/1.0\r\nCSeq: ${cseq++}\r\nSession: ${sessionId ?: ""}\r\n\r\n"
+                            out.write(ka.toByteArray(Charsets.US_ASCII))
+                            out.flush()
+                        }
+                    }
+                    udpRtp.receive(pkt)
+                    if (pkt.length > 12) {
+                        depack.feedRtpPacket(pkt.data, pkt.length)
                     }
                 }
-                val b = inp.read()
-                if (b == -1) break
-                if (b != '$'.code) {
-                    // Drain any asynchronous RTSP keep-alive reply line cleanly
-                    while (true) {
-                        val c = inp.read()
-                        if (c == -1 || c == '\n'.code) break
+            } else {
+                sock.soTimeout = 4000
+                while (!stopFlag.get()) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastKeepAliveMs > keepAliveMs) {
+                        lastKeepAliveMs = now
+                        runCatching {
+                            val ka = "GET_PARAMETER $url RTSP/1.0\r\nCSeq: ${cseq++}\r\nSession: ${sessionId ?: ""}\r\n\r\n"
+                            out.write(ka.toByteArray(Charsets.US_ASCII))
+                            out.flush()
+                        }
                     }
-                    continue
-                }
-                val ch = inp.read()
-                val hi = inp.read()
-                val lo = inp.read()
-                if (ch < 0 || hi < 0 || lo < 0) break
-                val pktLen = (hi shl 8) or lo
-                if (pktLen <= 0 || pktLen > rtpScratch.size) {
-                    RtspProtocol.skipFully(inp, pktLen.coerceAtLeast(0))
-                    continue
-                }
-                RtspProtocol.readFully(inp, rtpScratch, 0, pktLen)
-                if (ch == 0) {
-                    depack.feedRtpPacket(rtpScratch, pktLen)
+                    val b = inp.read()
+                    if (b == -1) break
+                    if (b != '$'.code) {
+                        // Drain any asynchronous RTSP keep-alive reply line cleanly
+                        while (true) {
+                            val c = inp.read()
+                            if (c == -1 || c == '\n'.code) break
+                        }
+                        continue
+                    }
+                    val ch = inp.read()
+                    val hi = inp.read()
+                    val lo = inp.read()
+                    if (ch < 0 || hi < 0 || lo < 0) break
+                    val pktLen = (hi shl 8) or lo
+                    if (pktLen <= 0 || pktLen > rtpScratch.size) {
+                        RtspProtocol.skipFully(inp, pktLen.coerceAtLeast(0))
+                        continue
+                    }
+                    RtspProtocol.readFully(inp, rtpScratch, 0, pktLen)
+                    if (ch == rtpInterleavedCh) {
+                        depack.feedRtpPacket(rtpScratch, pktLen)
+                    }
                 }
             }
         } finally {
-            if (sessionId != null && out != null) {
+            val os = outStream
+            if (sessionId != null && os != null) {
                 runCatching {
                     val td = "TEARDOWN $url RTSP/1.0\r\nCSeq: ${cseq++}\r\nSession: $sessionId\r\n\r\n"
-                    out.write(td.toByteArray(Charsets.US_ASCII))
-                    out.flush()
+                    os.write(td.toByteArray(Charsets.US_ASCII))
+                    os.flush()
                 }
             }
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
+            runCatching { udpRtp?.close() }
+            runCatching { udpRtcp?.close() }
             runCatching { sock.close() }
+            activeUdpSocket = null
+            activeRtcpSocket = null
             activeSocket = null
         }
     }
 
-    private fun queueInput(codec: MediaCodec, data: ByteArray, ptsUs: Long, flags: Int) {
-        val inIdx = codec.dequeueInputBuffer(8000L)
+    private fun queueInput(codec: MediaCodec, data: ByteArray, ptsUs: Long, flags: Int, timeoutUs: Long = 8000L) {
+        val inIdx = codec.dequeueInputBuffer(timeoutUs)
         if (inIdx < 0) return
         val buf = codec.getInputBuffer(inIdx) ?: return
         buf.clear()
@@ -588,9 +832,30 @@ class RtspStreamRunner(
         codec.queueInputBuffer(inIdx, 0, copyLen, ptsUs, flags)
     }
 
+    private class RowScratch {
+        var yRow = ByteArray(0)
+        var uRow = ByteArray(0)
+        var vRow = ByteArray(0)
+
+        fun ensureY(len: Int): ByteArray {
+            if (yRow.size < len) yRow = ByteArray(len)
+            return yRow
+        }
+
+        fun ensureU(len: Int): ByteArray {
+            if (uRow.size < len) uRow = ByteArray(len)
+            return uRow
+        }
+
+        fun ensureV(len: Int): ByteArray {
+            if (vRow.size < len) vRow = ByteArray(len)
+            return vRow
+        }
+    }
+
     private data class Nv21Result(val nv21: ByteArray, val w: Int, val h: Int, val medU16: Int)
 
-    private fun yuv420ImageToNv21(image: Image, maxDim: Int, reuse: ByteArray): Nv21Result {
+    private fun yuv420ImageToNv21(image: Image, maxDim: Int, reuse: ByteArray, scratch: RowScratch): Nv21Result {
         val crop = runCatching { image.cropRect }.getOrNull()
         val cropL = (crop?.left ?: 0).coerceIn(0, maxOf(0, image.width - 2)) and -2
         val cropT = (crop?.top ?: 0).coerceIn(0, maxOf(0, image.height - 2)) and -2
@@ -640,14 +905,20 @@ class RtspStreamRunner(
                 p += sStep
             }
         } else {
+            val yRowBuf = scratch.ensureY(yRowStride.coerceAtLeast(srcW * yPixStride))
             var outOff = 0
             for (y in 0 until dstH) {
                 val sy = minOf(image.height - 1, cropT + y * scale)
                 val rowBase = sy * yRowStride
+                val readLen = (yLim - rowBase).coerceIn(0, yRowBuf.size)
+                if (readLen > 0) {
+                    yBuf.position(rowBase)
+                    yBuf.get(yRowBuf, 0, readLen)
+                }
                 for (x in 0 until dstW) {
                     val sx = minOf(image.width - 1, cropL + x * scale)
-                    val idx = rowBase + sx * yPixStride
-                    val v = if (idx in 0 until yLim) yBuf.get(idx) else 0
+                    val rel = sx * yPixStride
+                    val v = if (rel in 0 until readLen) yRowBuf[rel] else 0
                     nv21[outOff] = v
                     if (sIdx < sampleCount && outOff % sStep == 0) {
                         lumaSamples[sIdx++] = (v.toInt() and 0xFF) * 257
@@ -663,17 +934,29 @@ class RtspStreamRunner(
         val cropHalfT = cropT / 2
         val imgHalfW = maxOf(1, image.width / 2)
         val imgHalfH = maxOf(1, image.height / 2)
+        val uRowBuf = scratch.ensureU(uvRowStride.coerceAtLeast(imgHalfW * uvPixStride))
+        val vRowBuf = scratch.ensureV(vRowStride.coerceAtLeast(imgHalfW * vPixStride))
         var uvOff = ySize
         for (y in 0 until halfH) {
             val sy = minOf(imgHalfH - 1, cropHalfT + y * scale)
-            val uRow = sy * uvRowStride
-            val vRow = sy * vRowStride
+            val uBase = sy * uvRowStride
+            val vBase = sy * vRowStride
+            val uRead = (uLim - uBase).coerceIn(0, uRowBuf.size)
+            val vRead = (vLim - vBase).coerceIn(0, vRowBuf.size)
+            if (uRead > 0) {
+                uBuf.position(uBase)
+                uBuf.get(uRowBuf, 0, uRead)
+            }
+            if (vRead > 0) {
+                vBuf.position(vBase)
+                vBuf.get(vRowBuf, 0, vRead)
+            }
             for (x in 0 until halfW) {
                 val sx = minOf(imgHalfW - 1, cropHalfL + x * scale)
-                val vIdx = vRow + sx * vPixStride
-                val uIdx = uRow + sx * uvPixStride
-                nv21[uvOff++] = if (vIdx in 0 until vLim) vBuf.get(vIdx) else 128.toByte()
-                nv21[uvOff++] = if (uIdx in 0 until uLim) uBuf.get(uIdx) else 128.toByte()
+                val vRel = sx * vPixStride
+                val uRel = sx * uvPixStride
+                nv21[uvOff++] = if (vRel in 0 until vRead) vRowBuf[vRel] else 128.toByte()
+                nv21[uvOff++] = if (uRel in 0 until uRead) uRowBuf[uRel] else 128.toByte()
             }
         }
         lumaSamples.sort(0, sIdx)

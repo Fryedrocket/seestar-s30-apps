@@ -205,7 +205,11 @@
                       <option value="800">800p</option>
                     </select>
                   </div>
-                  <div id="fast-diag-0" class="fast-diag-line mono">Probing RTSP :4554 → Alpaca…</div>
+                  <div class="fast-diag-row">
+                    <div id="fast-diag-0" class="fast-diag-line mono">Probing RTSP :4554 → Alpaca…</div>
+                    <button type="button" class="fast-diag-btn" data-open-fast-diag="0" aria-label="Open Telephoto Fast and RTSP diagnostics">Diag</button>
+                  </div>
+                  <div id="rtsp-banner-0" class="rtsp-mode-banner" role="note" hidden></div>
                 </div>
               </section>
 
@@ -299,7 +303,11 @@
                       <option value="800">800p</option>
                     </select>
                   </div>
-                  <div id="fast-diag-1" class="fast-diag-line mono">Probing RTSP :4555 → Alpaca…</div>
+                  <div class="fast-diag-row">
+                    <div id="fast-diag-1" class="fast-diag-line mono">Probing RTSP :4555 → Alpaca…</div>
+                    <button type="button" class="fast-diag-btn" data-open-fast-diag="1" aria-label="Open Wide-Angle Fast and RTSP diagnostics">Diag</button>
+                  </div>
+                  <div id="rtsp-banner-1" class="rtsp-mode-banner" role="note" hidden></div>
                 </div>
               </section>
             </div>
@@ -702,7 +710,7 @@
             <div class="card" id="update-card">
               <div class="card-head">
                 <h2>App Updates</h2>
-                <span id="update-state-pill" class="badge">v3.6.0</span>
+                <span id="update-state-pill" class="badge">v3.7.0</span>
               </div>
               <p id="update-status-text" class="muted" style="margin:0 0 0.55rem;font-size:0.82rem">UI, framing, and feature updates apply live inside the app — no APK download needed.</p>
               <div id="update-notes" class="hint" style="margin:0 0 0.55rem;white-space:pre-line" hidden></div>
@@ -733,6 +741,7 @@
               <summary><span>Diagnostics &amp; REST Log</span><span class="muted">Advanced</span></summary>
               <div class="disclosure-body">
                 <div class="btn-row" style="margin-top:0;margin-bottom:0.55rem">
+                  <button type="button" id="btn-more-fast-diag" class="btn btn-primary btn-sm">Fast / RTSP Diag</button>
                   <button type="button" id="btn-refresh-logs" class="btn btn-surface btn-sm">↻ Refresh</button>
                   <button type="button" id="btn-clear-logs" class="btn btn-ghost btn-sm">Clear</button>
                 </div>
@@ -1134,6 +1143,60 @@
         <a id="btn-file-download" class="btn btn-primary btn-grow" href="#" download>Download</a>
         <button type="button" id="btn-file-delete" class="btn btn-danger">Delete</button>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Native Sheet: Fast / RTSP Diagnostics -->
+  <dialog id="fast-diag-dialog" closedby="any" aria-labelledby="fast-diag-title">
+    <div class="dialog-header">
+      <h1 id="fast-diag-title">Fast / RTSP Diagnostics</h1>
+      <form method="dialog"><button type="submit" class="icon-btn icon-btn-sm" aria-label="Close">×</button></form>
+    </div>
+    <div class="dialog-body">
+      <div class="segmented" role="group" aria-label="Diagnostic camera">
+        <button type="button" id="btn-fdiag-cam-0" aria-pressed="true">Tele (:4554)</button>
+        <button type="button" id="btn-fdiag-cam-1" aria-pressed="false">Wide (:4555)</button>
+      </div>
+      <div class="btn-row" style="margin-top:0">
+        <button type="button" id="btn-fdiag-run" class="btn btn-primary btn-grow" autofocus>Run Test</button>
+        <button type="button" id="btn-fdiag-probe" class="btn btn-surface">RTSP Only</button>
+        <button type="button" id="btn-fdiag-copy" class="btn btn-surface">Copy Report</button>
+      </div>
+      <div id="fdiag-rec" class="fdiag-rec">Tap <strong>Run Test</strong> to probe RTSP ports <code>:4554</code> / <code>:4555</code>, check Alpaca capabilities, and time one <code>0.05s</code> frame.</div>
+      <div class="fdiag-grid">
+        <div class="fdiag-card">
+          <div class="fdiag-card-head">
+            <strong>Telephoto RTSP (:4554)</strong>
+            <span id="fdiag-tele-badge" class="badge">--</span>
+          </div>
+          <div id="fdiag-tele-detail" class="mono muted">Not tested yet.</div>
+        </div>
+        <div class="fdiag-card">
+          <div class="fdiag-card-head">
+            <strong>Wide-Angle RTSP (:4555)</strong>
+            <span id="fdiag-wide-badge" class="badge">--</span>
+          </div>
+          <div id="fdiag-wide-detail" class="mono muted">Not tested yet.</div>
+        </div>
+        <div class="fdiag-card">
+          <div class="fdiag-card-head">
+            <strong>Alpaca Capabilities</strong>
+            <span id="fdiag-ka-badge" class="badge">--</span>
+          </div>
+          <div id="fdiag-alpaca-detail" class="mono muted">Not tested yet.</div>
+        </div>
+        <div class="fdiag-card">
+          <div class="fdiag-card-head">
+            <strong>0.05s Benchmark</strong>
+            <span id="fdiag-bench-badge" class="badge">--</span>
+          </div>
+          <div id="fdiag-bench-detail" class="mono muted">Run Test to measure exp / dl / enc / raw bytes.</div>
+        </div>
+      </div>
+      <details class="nested-details">
+        <summary>Raw JSON Report</summary>
+        <pre id="fdiag-raw" class="code-out fdiag-raw">No diagnostic report captured yet.</pre>
+      </details>
     </div>
   </dialog>
 

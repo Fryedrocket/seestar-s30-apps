@@ -148,13 +148,13 @@ jobs:
           ota = {
               "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "tag": tag,
-              "notes": f"Live UI update {tag} — Sky updates live via OTA; Alpaca v3.6.0 needs one APK install for native RTSP 20 fps decoder.",
+              "notes": f"Live update {tag} — Alpaca v{alp_ver} adds RTSP Station-mode/UDP/MediaCodec hardening, keep-alive dead-switch, wrapped hints & Fast/RTSP Diagnostics dialog (APK install required for native fixes). Sky stays live via OTA.",
               "apps": {
                   "com.seestar.s30pro.alpaca": {
                       "bundleVersion": alp_ver,
                       "bundleCode": alp_code,
-                      "minNativeVersionCode": 18,
-                      "notes": f"S30 Pro Alpaca v{alp_ver} (native RTSP 20 fps + MJPEG stream + framing fixes)",
+                      "minNativeVersionCode": 19,
+                      "notes": f"S30 Pro Alpaca v{alp_ver} (RTSP hardening, keep-alive fix, safe binning, Fast/RTSP Diagnostics)",
                       "files": stage_app("alpaca", "seestar-s30-android/app/src/main/assets/static", ["index.html", "styles.css", "app.js", "sw.js"]),
                   },
                   "com.seestar.s30pro.sky": {

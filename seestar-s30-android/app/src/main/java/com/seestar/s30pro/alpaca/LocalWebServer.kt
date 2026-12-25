@@ -45,6 +45,7 @@ class LocalWebServer(
     private val lastFastFrameMs = ConcurrentHashMap<Int, Long>()
     private val lastFastSource = ConcurrentHashMap<Int, String>()
     private val lastRtspHint = ConcurrentHashMap<Int, String>()
+    private val lastFastError = ConcurrentHashMap<Int, String>()
     private val fastFrameSeqs = ConcurrentHashMap<Int, AtomicLong>()
     private val activeFastStreams = ConcurrentHashMap<Int, AtomicBoolean>()
     private val activeRtspRunners = ConcurrentHashMap<Int, RtspStreamRunner>()
@@ -551,9 +552,9 @@ class LocalWebServer(
                 val wifiNet = findWifiNetwork(context)
                 val telePort = qs["telePort"]?.toIntOrNull() ?: SEESTAR_RTSP_TELE_PORT
                 val widePort = qs["widePort"]?.toIntOrNull() ?: SEESTAR_RTSP_WIDE_PORT
-                val teleOpen = probeRtspServer(host, telePort, wifiNet, timeoutMs = 450)
-                val wideOpen = probeRtspServer(host, widePort, wifiNet, timeoutMs = 450)
-                val hint = if (teleOpen || wideOpen) {
+                val teleProbe = diagnoseRtspServer(host, telePort, wifiNet, timeoutMs = 1200)
+                val wideProbe = diagnoseRtspServer(host, widePort, wifiNet, timeoutMs = 1200)
+                val hint = if (teleProbe.open || wideProbe.open) {
                     "RTSP 20 fps hardware H.264 stream ready."
                 } else {
                     "RTSP ports $telePort/$widePort closed — ZWO enables 20 fps RTSP in Scenery/Landscape or Solar System mode (not Stargazing mode)."
@@ -561,9 +562,148 @@ class LocalWebServer(
                 sendJson(out, JSONObject().apply {
                     put("ok", true)
                     put("host", host)
-                    put("tele", JSONObject().put("port", telePort).put("open", teleOpen).put("url", "rtsp://$host:$telePort/stream"))
-                    put("wide", JSONObject().put("port", widePort).put("open", wideOpen).put("url", "rtsp://$host:$widePort/stream"))
+                    put("tele", teleProbe.toJson())
+                    put("wide", wideProbe.toJson())
                     put("hint", hint)
+                })
+            }
+            "/api/fast/diagnose" -> {
+                val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
+                val runBench = qs["bench"] == "1"
+                val reqBin = qs["bin"]?.toIntOrNull() ?: (lastFastBin[cam] ?: 4)
+                val reqRoi = (qs["roi"]?.toDoubleOrNull() ?: 1.0).coerceIn(0.25, 1.0)
+                val reqExp = (qs["exp"]?.toDoubleOrNull() ?: 0.05).coerceIn(0.02, 2.0)
+                val c = session.client
+                    ?: return sendJson(out, JSONObject().put("ok", false).put("error", "Not connected to a Seestar."), "409 Conflict")
+                val wifiNet = findWifiNetwork(context)
+                val teleProbe = diagnoseRtspServer(c.host, SEESTAR_RTSP_TELE_PORT, wifiNet, timeoutMs = 1500)
+                val wideProbe = diagnoseRtspServer(c.host, SEESTAR_RTSP_WIDE_PORT, wifiNet, timeoutMs = 1500)
+                val canFastRo = c.queryCanFastReadout(cam)
+                val maxBin = c.queryMaxBin(cam)
+                val sensor = c.querySensorSize(cam)
+                val camActions = c.querySupportedActions("camera", cam)
+                val telActions = c.querySupportedActions("telescope", session.activeTelescope)
+                val ch = c.fastChannelFor(cam)
+                val bayer = c.queryBayerPattern(cam, defaultSeestarGrbg = session.isSeestar())
+
+                val benchObj = JSONObject()
+                if (runBench) {
+                    if (autoFocus.activeCamera() == cam) {
+                        benchObj.put("ok", false).put("error", "Autofocus is currently using camera $cam.")
+                    } else {
+                        stopFastStream(cam)
+                        var roiApplied = false
+                        var fastRoUsed = fastReadoutApplied[cam] == true
+                        try {
+                            val appliedBin = applySafeBin(c, cam, reqBin)
+                            if (reqRoi < 0.99 && c.applySubframeRoi(cam, reqRoi, appliedBin)) {
+                                lastFastRoi[cam] = reqRoi
+                                roiApplied = true
+                            }
+                            if (!fastRoUsed && fastReadoutFailed[cam] != true && canFastRo) {
+                                try {
+                                    c.devicePut("camera", cam, "fastreadout", mapOf("FastReadout" to true))
+                                    fastReadoutApplied[cam] = true
+                                    fastRoUsed = true
+                                } catch (_: Throwable) {
+                                    fastReadoutFailed[cam] = true
+                                }
+                            }
+                            val t0 = System.currentTimeMillis()
+                            try {
+                                c.devicePut("camera", cam, "startexposure", mapOf("Duration" to reqExp, "Light" to true))
+                            } catch (_: Throwable) {
+                                if (fastRoUsed) {
+                                    runCatching { c.devicePut("camera", cam, "fastreadout", mapOf("FastReadout" to false)) }
+                                    fastReadoutApplied[cam] = false
+                                    fastReadoutFailed[cam] = true
+                                    fastRoUsed = false
+                                }
+                                c.devicePut("camera", cam, "startexposure", mapOf("Duration" to max(0.05, reqExp), "Light" to true))
+                            }
+                            val deadline = t0 + (max(0.1, reqExp) * 1000.0).toLong() + 12000L
+                            Thread.sleep(max(10L, min(80L, (reqExp * 600.0).toLong())))
+                            var ready = false
+                            while (System.currentTimeMillis() < deadline) {
+                                ready = ch.pollImageReady(cam)
+                                    ?: (try { c.deviceGet("camera", cam, "imageready", quiet = true) == true } catch (_: Throwable) { false })
+                                if (ready) break
+                                Thread.sleep(if (ch.isKeepAliveActive()) 10L else 20L)
+                            }
+                            val expMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                            if (!ready) {
+                                benchObj.put("ok", false).put("error", "Exposure timed out after ${expMs}ms")
+                            } else {
+                                val fastRes = c.fetchCameraImageFast(cam, 640, defaultSeestarGrbg = session.isSeestar())
+                                val tEnc0 = System.currentTimeMillis()
+                                val stf = FitsUtils.computeQuickAutoStf(fastRes.image)
+                                val jpg = FitsUtils.encodeJpeg(fastRes.image, stf.autoBlack, stf.autoMid, stf.autoWhite, 640, 68)
+                                val encMs = (System.currentTimeMillis() - tEnc0).coerceAtLeast(1L)
+                                val totalMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                benchObj.apply {
+                                    put("ok", true)
+                                    put("expSec", reqExp)
+                                    put("expMs", expMs)
+                                    put("dlMs", fastRes.downloadAndDecodeMs)
+                                    put("encMs", encMs)
+                                    put("totalMs", totalMs)
+                                    put("estFps", Math.round((1000.0 / totalMs.coerceAtLeast(1L)) * 10.0) / 10.0)
+                                    put("rawBytes", fastRes.rawBytes)
+                                    put("jpegBytes", jpg.size)
+                                    put("rawW", fastRes.rawWidth)
+                                    put("rawH", fastRes.rawHeight)
+                                    put("binApplied", appliedBin)
+                                    put("fastReadoutUsed", fastRoUsed)
+                                    put("bayerPattern", bayer ?: JSONObject.NULL)
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            benchObj.put("ok", false).put("error", e.message ?: e.javaClass.simpleName)
+                        } finally {
+                            if (roiApplied) {
+                                runCatching { c.resetSubframe(cam, bin = lastFastBin[cam] ?: 1) }
+                                lastFastRoi.remove(cam)
+                            }
+                        }
+                    }
+                }
+
+                val targetProbe = if (cam == 1) wideProbe else teleProbe
+                val recommendation = when {
+                    targetProbe.open && targetProbe.codec == "H264" ->
+                        "RTSP :${targetProbe.port} is OPEN (${targetProbe.codec}${if (targetProbe.width > 0) " ${targetProbe.width}×${targetProbe.height}" else ""}) — 20 fps streaming is ready."
+                    targetProbe.open ->
+                        "RTSP :${targetProbe.port} responded (${targetProbe.statusLine}) but reported: ${targetProbe.error.ifEmpty { "no H.264 video track" }}."
+                    else ->
+                        "RTSP :${targetProbe.port} is CLOSED (${targetProbe.error}). Open the ZWO Seestar app, enter Scenery/Landscape or Solar System mode to turn on 20 fps RTSP, then return here and tap Fast. (Plain Alpaca stays under ~2 fps on raw frames.)"
+                }
+
+                sendJson(out, JSONObject().apply {
+                    put("ok", true)
+                    put("host", c.host)
+                    put("alpacaPort", c.port)
+                    put("cam", cam)
+                    put("cameraLabel", if (cam == 1) "Wide-Angle (IMX586)" else "Telephoto (IMX585)")
+                    put("rtsp", JSONObject().put("tele", teleProbe.toJson()).put("wide", wideProbe.toJson()))
+                    put("alpaca", JSONObject().apply {
+                        put("canFastReadout", canFastRo)
+                        put("fastReadoutApplied", fastReadoutApplied[cam] == true)
+                        put("fastReadoutFailed", fastReadoutFailed[cam] == true)
+                        put("maxBin", maxBin ?: JSONObject.NULL)
+                        put("appliedBin", lastFastBin[cam] ?: 1)
+                        put("sensorWidth", sensor?.first ?: JSONObject.NULL)
+                        put("sensorHeight", sensor?.second ?: JSONObject.NULL)
+                        put("bayerPattern", bayer ?: JSONObject.NULL)
+                        put("keepAliveActive", ch.isKeepAliveActive())
+                        put("keepAliveReason", ch.keepAliveFailureReason() ?: JSONObject.NULL)
+                        put("lastSource", lastFastSource[cam] ?: JSONObject.NULL)
+                        put("lastRtspHint", lastRtspHint[cam] ?: JSONObject.NULL)
+                        put("lastError", lastFastError[cam] ?: JSONObject.NULL)
+                        put("cameraActions", JSONArray(camActions))
+                        put("telescopeActions", JSONArray(telActions))
+                    })
+                    if (runBench) put("bench", benchObj)
+                    put("recommendation", recommendation)
                 })
             }
             "/api/autofocus/status" -> sendJson(out, autoFocus.statusJson())
@@ -665,17 +805,10 @@ class LocalWebServer(
                         }
                     }
                     val curBin = qs["bin"]?.toIntOrNull() ?: (lastFastBin[cam] ?: 1)
-                    if (qs["bin"] != null && lastFastBin[cam] != curBin) {
-                        try {
-                            c.devicePut("camera", cam, "binx", mapOf("BinX" to curBin))
-                            c.devicePut("camera", cam, "biny", mapOf("BinY" to curBin))
-                            lastFastBin[cam] = curBin
-                            lastFastRoi.remove(cam) // re-apply ROI after bin change
-                        } catch (_: Throwable) {}
-                    }
+                    val appliedBin = if (qs["bin"] != null) applySafeBin(c, cam, curBin) else (lastFastBin[cam] ?: curBin)
                     val prevRoi = lastFastRoi[cam] ?: 1.0
                     if (kotlin.math.abs(prevRoi - roi) > 0.02) {
-                        if (c.applySubframeRoi(cam, roi, lastFastBin[cam] ?: curBin)) {
+                        if (c.applySubframeRoi(cam, roi, appliedBin)) {
                             lastFastRoi[cam] = roi
                         }
                     }
@@ -719,7 +852,7 @@ class LocalWebServer(
                             val st = (c.safeGet("camera", cam, "camerastate", 2) as? Number)?.toInt() ?: 2
                             if (st == 5) throw IllegalStateException("Camera $cam entered error state.")
                         }
-                        Thread.sleep(10L)
+                        Thread.sleep(if (ch.isKeepAliveActive()) 10L else 20L)
                     }
                     expWaitMs = (System.currentTimeMillis() - tExpStart).coerceAtLeast(1L)
                 }
@@ -748,7 +881,9 @@ class LocalWebServer(
                     "X-Raw-Bytes: ${fastRes.rawBytes}\r\n" +
                     "X-Raw-W: ${fastRes.rawWidth}\r\n" +
                     "X-Raw-H: ${fastRes.rawHeight}\r\n" +
+                    "X-Bin-Applied: ${lastFastBin[cam] ?: 1}\r\n" +
                     "X-Fast-Readout: ${if (fastReadoutUsed) "1" else "0"}\r\n" +
+                    "X-Keep-Alive: ${if (c.fastChannelFor(cam).isKeepAliveActive()) "1" else "0"}\r\n" +
                     "X-Frame-Seq: $seq\r\n" +
                     "X-Sky-Median: ${stf.median}\r\n" +
                     "X-Cloud-Alert: $alert\r\n" +
@@ -805,6 +940,36 @@ class LocalWebServer(
         }
     }
 
+    private fun sanitizeHdr(s: String): String =
+        s.replace('—', '-').replace('–', '-').replace('×', 'x')
+            .replace(Regex("[\\r\\n]+"), " ")
+            .replace(Regex("[^\\x20-\\x7E]"), "")
+            .trim().take(220)
+
+    private fun applySafeBin(c: AlpacaClient, cam: Int, requestedBin: Int): Int {
+        val maxBin = c.queryMaxBin(cam)
+        val clamped = if (maxBin != null) requestedBin.coerceIn(1, maxBin) else requestedBin.coerceIn(1, 4)
+        val current = lastFastBin[cam]
+        if (current == clamped) return clamped
+        val candidates = ArrayList<Int>()
+        candidates.add(clamped)
+        if (clamped > 2) candidates.add(2)
+        if (!candidates.contains(1)) candidates.add(1)
+        for (bin in candidates) {
+            if (current == bin) return bin
+            try {
+                c.devicePut("camera", cam, "binx", mapOf("BinX" to bin))
+                c.devicePut("camera", cam, "biny", mapOf("BinY" to bin))
+                lastFastBin[cam] = bin
+                lastFastRoi.remove(cam)
+                return bin
+            } catch (_: Throwable) {
+                // Try smaller binning if hardware rejects requested bin factor
+            }
+        }
+        return lastFastBin[cam] ?: 1
+    }
+
     private fun handleFastMjpegStream(out: BufferedOutputStream, qs: Map<String, String>) {
         val cam = qs["cam"]?.toIntOrNull() ?: session.activeCamera
         val source = (qs["source"] ?: "auto").lowercase(Locale.ROOT)
@@ -825,12 +990,14 @@ class LocalWebServer(
         stopFastStream(cam)
         genFor(cam).incrementAndGet()
         watchingFor(cam).set(false)
+        lastFastError.remove(cam)
 
         val streamFlag = AtomicBoolean(true)
         activeFastStreams[cam] = streamFlag
         var headersSent = false
         var roiApplied = false
         var rtspHint = ""
+        var rtspOpenFlag = false
 
         fun ensureStreamHeaders(): Boolean {
             if (headersSent) return true
@@ -853,8 +1020,9 @@ class LocalWebServer(
             // ---- Phase 1: RTSP H.264 20 fps path (auto or explicit rtsp) ----
             if (source == "auto" || source == "rtsp") {
                 val wifiNet = findWifiNetwork(context)
-                val open = probeRtspServer(c.host, rtspPort, wifiNet, timeoutMs = 400)
-                if (open) {
+                val probe = diagnoseRtspServer(c.host, rtspPort, wifiNet, timeoutMs = 1200)
+                rtspOpenFlag = probe.open
+                if (probe.open && (probe.codec.isEmpty() || probe.codec == "H264")) {
                     val runner = RtspStreamRunner(
                         host = c.host,
                         port = rtspPort,
@@ -882,6 +1050,8 @@ class LocalWebServer(
                             val alert = if (cloudAlertFlags[cam] == true) "1" else "0"
                             val hdrs =
                                 "X-Source: rtsp\r\n" +
+                                "X-Rtsp-Open: 1\r\n" +
+                                "X-Rtsp-Transport: ${runner.activeTransport}\r\n" +
                                 "X-Frame-Ms: $dtMs\r\n" +
                                 "X-Timing-Exp-Ms: 0\r\n" +
                                 "X-Timing-Dl-Ms: 0\r\n" +
@@ -898,7 +1068,7 @@ class LocalWebServer(
                             writeMjpegPart(out, frame.jpeg, hdrs)
                         }
                     } catch (e: Throwable) {
-                        rtspHint = "RTSP stream error (${e.message ?: "closed"}); fell back to Alpaca."
+                        rtspHint = sanitizeHdr("RTSP :$rtspPort stream error (${e.message ?: e.javaClass.simpleName}); fell back to Alpaca.")
                     } finally {
                         activeRtspRunners.remove(cam, runner)
                         runner.stop()
@@ -907,20 +1077,26 @@ class LocalWebServer(
                         return
                     }
                     if (rtspHint.isEmpty()) {
-                        rtspHint = "RTSP port $rtspPort opened but delivered no H.264 frames; using Alpaca."
+                        rtspHint = "RTSP :$rtspPort opened but delivered no H.264 frames; fell back to Alpaca."
                     }
                     if (source == "rtsp") {
-                        sendJson(out, JSONObject().put("error", rtspHint).put("rtspPort", rtspPort), "503 Service Unavailable")
+                        sendJson(out, JSONObject().put("error", rtspHint).put("rtspPort", rtspPort).put("probe", probe.toJson()), "503 Service Unavailable")
                         return
                     }
                 } else {
-                    rtspHint = "RTSP :$rtspPort closed (enable Scenery/Solar mode for 20 fps)"
+                    val reason = sanitizeHdr(probe.error.ifEmpty { if (probe.statusLine.isNotEmpty()) probe.statusLine else "closed" })
+                    rtspHint = if (probe.open) {
+                        "RTSP :$rtspPort returned $reason - falling back to Alpaca."
+                    } else {
+                        "RTSP :$rtspPort closed ($reason) - switch Seestar to Scenery or Solar System mode for 20 fps."
+                    }
                     if (source == "rtsp") {
                         sendJson(
                             out,
                             JSONObject()
-                                .put("error", "Seestar RTSP port $rtspPort is closed. ZWO enables 20 fps H.264 RTSP in Scenery/Landscape and Solar System modes (not Stargazing mode).")
-                                .put("rtspPort", rtspPort),
+                                .put("error", rtspHint)
+                                .put("rtspPort", rtspPort)
+                                .put("probe", probe.toJson()),
                             "503 Service Unavailable"
                         )
                         return
@@ -941,18 +1117,10 @@ class LocalWebServer(
                         try { c.devicePut("camera", cam, "gain", mapOf("Gain" to g)); lastFastGain[cam] = g } catch (_: Throwable) {}
                     }
                 }
-                val curBin = binParam ?: (lastFastBin[cam] ?: 1)
-                if (binParam != null && lastFastBin[cam] != curBin) {
-                    try {
-                        c.devicePut("camera", cam, "binx", mapOf("BinX" to curBin))
-                        c.devicePut("camera", cam, "biny", mapOf("BinY" to curBin))
-                        lastFastBin[cam] = curBin
-                        lastFastRoi.remove(cam)
-                    } catch (_: Throwable) {}
-                }
+                val appliedBin = if (binParam != null) applySafeBin(c, cam, binParam) else (lastFastBin[cam] ?: 1)
                 val prevRoi = lastFastRoi[cam] ?: 1.0
                 if (kotlin.math.abs(prevRoi - roi) > 0.02 || (roi < 0.99 && prevRoi >= 0.99)) {
-                    if (c.applySubframeRoi(cam, roi, lastFastBin[cam] ?: curBin)) {
+                    if (c.applySubframeRoi(cam, roi, appliedBin)) {
                         lastFastRoi[cam] = roi
                         roiApplied = roi < 0.99
                     }
@@ -1008,7 +1176,7 @@ class LocalWebServer(
                             val st = (c.safeGet("camera", cam, "camerastate", 2) as? Number)?.toInt() ?: 2
                             if (st == 5) throw IllegalStateException("Camera $cam entered error state.")
                         }
-                        Thread.sleep(10L)
+                        Thread.sleep(if (ch.isKeepAliveActive()) 10L else 20L)
                     }
                     expWaitMs = (System.currentTimeMillis() - pendingExpStart).coerceAtLeast(1L)
                 }
@@ -1019,8 +1187,20 @@ class LocalWebServer(
                 val dlMs = fastRes.downloadAndDecodeMs
 
                 // Pipeline: kick off frame N+1 exposure BEFORE encoding/sending frame N!
+                var nextExpFailed: String? = null
                 if (doExpose && running && streamFlag.get()) {
-                    pendingExpStart = runCatching { startNextExposure(exp) }.getOrDefault(System.currentTimeMillis())
+                    pendingExpStart = try {
+                        startNextExposure(exp)
+                    } catch (e1: Throwable) {
+                        Thread.sleep(120L)
+                        try {
+                            startNextExposure(exp)
+                        } catch (e2: Throwable) {
+                            nextExpFailed = sanitizeHdr("startexposure failed: ${e2.message ?: e1.message ?: "error"}")
+                            lastFastError[cam] = nextExpFailed
+                            0L
+                        }
+                    }
                 }
 
                 val tEnc0 = System.currentTimeMillis()
@@ -1036,9 +1216,11 @@ class LocalWebServer(
                 lastFastFrameMs[cam] = dtMs
                 val seq = fastFrameSeqs.computeIfAbsent(cam) { AtomicLong(0L) }.incrementAndGet()
                 val alert = if (cloudAlertFlags[cam] == true) "1" else "0"
-                val hintHdr = if (rtspHint.isNotEmpty()) "X-Rtsp-Hint: $rtspHint\r\n" else ""
+                val hintToSend = if (nextExpFailed != null) nextExpFailed else rtspHint
+                val hintHdr = if (hintToSend.isNotEmpty()) "X-Rtsp-Hint: ${sanitizeHdr(hintToSend)}\r\n" else ""
                 val partHdr =
                     "X-Source: $effectiveSource\r\n" +
+                    "X-Rtsp-Open: ${if (rtspOpenFlag) "1" else "0"}\r\n" +
                     "X-Frame-Ms: $dtMs\r\n" +
                     "X-Timing-Exp-Ms: $expWaitMs\r\n" +
                     "X-Timing-Dl-Ms: $dlMs\r\n" +
@@ -1046,7 +1228,9 @@ class LocalWebServer(
                     "X-Raw-Bytes: ${fastRes.rawBytes}\r\n" +
                     "X-Raw-W: ${fastRes.rawWidth}\r\n" +
                     "X-Raw-H: ${fastRes.rawHeight}\r\n" +
+                    "X-Bin-Applied: ${lastFastBin[cam] ?: 1}\r\n" +
                     "X-Fast-Readout: ${if (fastReadoutUsed) "1" else "0"}\r\n" +
+                    "X-Keep-Alive: ${if (ch.isKeepAliveActive()) "1" else "0"}\r\n" +
                     "X-Frame-Seq: $seq\r\n" +
                     "X-Sky-Median: ${stf.median}\r\n" +
                     "X-Cloud-Alert: $alert\r\n" +
@@ -1054,11 +1238,13 @@ class LocalWebServer(
                     "X-Height: ${img.height}\r\n" +
                     hintHdr
                 if (!writeMjpegPart(out, jpg, partHdr)) break
+                if (nextExpFailed != null) break
                 if (!doExpose) {
                     Thread.sleep(30L)
                 }
             }
         } catch (e: Throwable) {
+            lastFastError[cam] = sanitizeHdr(e.message ?: e.javaClass.simpleName)
             if (!headersSent) {
                 throw e
             }
@@ -1229,6 +1415,7 @@ class LocalWebServer(
                 fastReadoutFailed.clear()
                 lastFastSource.clear()
                 lastRtspHint.clear()
+                lastFastError.clear()
                 lastPullErrors.clear()
                 val connRes = if (b.optBoolean("connectDevices", true)) session.connectAll(true) else JSONObject()
                 return sendJson(out, JSONObject().put("session", desc).put("connected", connRes))
@@ -1248,6 +1435,7 @@ class LocalWebServer(
                 fastReadoutFailed.clear()
                 lastFastSource.clear()
                 lastRtspHint.clear()
+                lastFastError.clear()
                 lastPullErrors.clear()
                 return sendJson(out, JSONObject().put("session", session.describe()))
             }

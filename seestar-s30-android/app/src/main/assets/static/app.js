@@ -473,7 +473,8 @@
 
   function updateFastDiagFromHeaders(id, getHdr, totalMs) {
     const el = $(`fast-diag-${id}`);
-    if (!el) return;
+    const banner = $(`rtsp-banner-${id}`);
+    const cs = state.cams[id];
     const src = (getHdr("x-source") || "").toLowerCase();
     const expMs = Number(getHdr("x-timing-exp-ms") || 0);
     const dlMs = Number(getHdr("x-timing-dl-ms") || 0);
@@ -481,12 +482,17 @@
     const rawBytes = Number(getHdr("x-raw-bytes") || 0);
     const rawW = Number(getHdr("x-raw-w") || 0);
     const rawH = Number(getHdr("x-raw-h") || 0);
+    const binApplied = Number(getHdr("x-bin-applied") || 0);
     const fastRo = getHdr("x-fast-readout") === "1";
+    const rtspOpen = getHdr("x-rtsp-open");
+    const rtspTransport = getHdr("x-rtsp-transport") || "";
+    const keepAlive = getHdr("x-keep-alive");
     const rtspHint = getHdr("x-rtsp-hint") || "";
     const parts = [];
-    if (src === "rtsp") parts.push("RTSP H.264");
-    else if (src === "alpaca") parts.push("Alpaca");
+    if (src === "rtsp") parts.push(`RTSP H.264${rtspTransport ? `/${rtspTransport}` : ""}`);
+    else if (src === "alpaca") parts.push(keepAlive === "0" ? "Alpaca (close)" : "Alpaca");
     else if (src === "pull") parts.push("Pull");
+    if (src !== "rtsp" && binApplied > 0) parts.push(`bin ${binApplied}×${binApplied}`);
     if (expMs > 0) parts.push(`exp ${expMs}ms`);
     if (dlMs > 0) parts.push(`dl ${dlMs}ms`);
     if (encMs > 0) parts.push(`enc ${encMs}ms`);
@@ -495,10 +501,29 @@
       parts.push(`${rawW}×${rawH}${sz}`);
     }
     if (fastRo) parts.push("fastRO");
-    if (rtspHint) parts.push(rtspHint);
+    if (rtspHint && (!banner || src !== "alpaca" || cs?.fastSource !== "auto")) {
+      parts.push(rtspHint);
+    }
     if (!parts.length) parts.push(`${totalMs}ms`);
-    el.textContent = parts.join(" · ");
-    el.title = el.textContent;
+    if (el) {
+      el.textContent = parts.join(" · ");
+      el.title = rtspHint || el.textContent;
+    }
+    if (banner) {
+      const rtspPort = id === 1 ? 4555 : 4554;
+      const showRtspWarn = src === "alpaca" && cs?.fastSource === "auto" && (rtspOpen === "0" || /RTSP/i.test(rtspHint));
+      if (showRtspWarn) {
+        banner.textContent = rtspHint || `RTSP :${rtspPort} closed — open ZWO Seestar app → Scenery or Solar System mode for 20 fps, then tap Fast again.`;
+        banner.hidden = false;
+      } else if (src === "rtsp" || cs?.fastSource !== "auto") {
+        banner.hidden = true;
+      } else if (rtspHint) {
+        banner.textContent = rtspHint;
+        banner.hidden = false;
+      } else {
+        banner.hidden = true;
+      }
+    }
   }
 
   function indexOfBytes(buf, pat, from = 0) {
@@ -612,12 +637,12 @@
     const bMatch = /boundary=([^;\s]+)/i.exec(ct);
     const boundaryStr = `--${(bMatch ? bMatch[1] : "s30frame").replace(/^["']|["']$/g, "")}`;
     const enc = new TextEncoder();
-    const dec = new TextDecoder("ascii");
+    const dec = new TextDecoder("utf-8");
     const boundaryBytes = enc.encode(boundaryStr);
     const headerSep = new Uint8Array([13, 10, 13, 10]);
     const reader = resp.body.getReader();
     let acc = new Uint8Array(0);
-    let lastDrawMs = performance.now();
+    let lastDrawMs = 0;
 
     while (cs.fastLoop && state.attached && !signal.aborted) {
       const { value, done } = await reader.read();
@@ -647,7 +672,8 @@
           acc = acc.subarray(nextB);
           if (jpgSlice.length > 0) {
             const now = performance.now();
-            await renderFastFrameBlob(id, new Blob([jpgSlice], { type: "image/jpeg" }), (k) => headers[k] || "", now - lastDrawMs);
+            const deltaMs = lastDrawMs > 0 ? Math.max(1, now - lastDrawMs) : 0;
+            await renderFastFrameBlob(id, new Blob([jpgSlice], { type: "image/jpeg" }), (k) => headers[k] || "", deltaMs);
             lastDrawMs = now;
           }
           continue;
@@ -656,7 +682,8 @@
         const jpgSlice = acc.slice(bodyStart, bodyStart + cl);
         acc = acc.subarray(bodyStart + cl);
         const now = performance.now();
-        await renderFastFrameBlob(id, new Blob([jpgSlice], { type: "image/jpeg" }), (k) => headers[k] || "", now - lastDrawMs);
+        const deltaMs = lastDrawMs > 0 ? Math.max(1, now - lastDrawMs) : 0;
+        await renderFastFrameBlob(id, new Blob([jpgSlice], { type: "image/jpeg" }), (k) => headers[k] || "", deltaMs);
         lastDrawMs = now;
       }
       // Keep buffer bounded if stream ever desyncs
@@ -683,7 +710,7 @@
           if (!cs.fastLoop) break;
           continue;
         }
-        await new Promise((r) => setTimeout(r, 250));
+        await new Promise((r) => setTimeout(r, 600));
       } catch (e) {
         if (!cs.fastLoop || e?.name === "AbortError") {
           if (!cs.fastLoop) break;
@@ -692,6 +719,8 @@
         const diag = $(`fast-diag-${id}`);
         if (e.noFallback) {
           if (diag) diag.textContent = e.message;
+          const banner = $(`rtsp-banner-${id}`);
+          if (banner) { banner.textContent = e.message; banner.hidden = false; }
           showToast(e.message, true);
           await new Promise((r) => setTimeout(r, 1500));
           continue;
@@ -723,6 +752,8 @@
     if (!cs.fastLoop) {
       updateFpsChip(id, 0, 0);
       if (strip) strip.hidden = true;
+      const banner = $(`rtsp-banner-${id}`);
+      if (banner) banner.hidden = true;
     }
   }
 
@@ -748,6 +779,8 @@
         cs.fastSource = e.target.value || "auto";
         cs.fastMode = cs.fastSource === "pull" ? "pull" : "expose";
       }
+      const banner = $(`rtsp-banner-${id}`);
+      if (banner && cs.fastSource !== "auto") banner.hidden = true;
       restartFastIfRunning(id);
     });
   }
@@ -783,6 +816,8 @@
         try { cs.fastAbort?.abort(); } catch {}
         apiPost("/api/fast/stop", { cam: id }).catch(() => {});
         if (strip) strip.hidden = true;
+        const banner = $(`rtsp-banner-${id}`);
+        if (banner) banner.hidden = true;
         updateFpsChip(id, 0, 0);
         showToast(`Fast ${id === 1 ? "Wide" : "Tele"} stream stopped.`);
       }
@@ -795,6 +830,188 @@
       $("cloud-alert-banner").hidden = true;
       showToast("Clear-sky brightness baseline updated.");
     } catch (e) { showToast(e.message, true); }
+  });
+
+  // ---- Fast / RTSP Diagnostics Modal ----
+  let fdiagCam = 0;
+  let lastFastDiagData = null;
+
+  function setFdiagCam(id) {
+    fdiagCam = id === 1 ? 1 : 0;
+    const b0 = $("btn-fdiag-cam-0"), b1 = $("btn-fdiag-cam-1");
+    if (b0) b0.setAttribute("aria-pressed", fdiagCam === 0 ? "true" : "false");
+    if (b1) b1.setAttribute("aria-pressed", fdiagCam === 1 ? "true" : "false");
+  }
+
+  function formatProbeCard(badgeEl, detailEl, p) {
+    if (!badgeEl || !detailEl) return;
+    if (!p) {
+      badgeEl.textContent = "--";
+      badgeEl.className = "badge";
+      detailEl.textContent = "Not available.";
+      return;
+    }
+    const ok = Boolean(p.open && (!p.codec || p.codec === "H264"));
+    badgeEl.textContent = p.open ? (ok ? "OPEN" : "WARN") : "CLOSED";
+    badgeEl.className = `badge ${ok ? "badge-ok" : "badge-warn"}`;
+    const parts = [];
+    if (p.latencyMs) parts.push(`${p.latencyMs}ms`);
+    if (p.statusLine) parts.push(p.statusLine);
+    if (p.codec) parts.push(p.codec);
+    if (p.width > 0 && p.height > 0) parts.push(`${p.width}×${p.height}`);
+    if (p.spsPresent || p.ppsPresent) parts.push(`SPS:${p.spsPresent ? "ok" : "no"} PPS:${p.ppsPresent ? "ok" : "no"}`);
+    if (p.controlUrl) parts.push(`ctrl: ${p.controlUrl}`);
+    if (p.error) parts.push(`Error: ${p.error}`);
+    detailEl.textContent = parts.join(" · ") || "No response";
+  }
+
+  function renderFastDiagReport(data) {
+    lastFastDiagData = data;
+    const recEl = $("fdiag-rec");
+    const targetProbe = fdiagCam === 1 ? data?.rtsp?.wide : data?.rtsp?.tele;
+    if (recEl) {
+      recEl.textContent = data?.recommendation || "Diagnostic completed.";
+      const isOk = Boolean(targetProbe?.open && (!targetProbe?.codec || targetProbe.codec === "H264"));
+      recEl.className = `fdiag-rec ${isOk ? "is-ok" : "is-warn"}`;
+    }
+    formatProbeCard($("fdiag-tele-badge"), $("fdiag-tele-detail"), data?.rtsp?.tele);
+    formatProbeCard($("fdiag-wide-badge"), $("fdiag-wide-detail"), data?.rtsp?.wide);
+
+    const a = data?.alpaca || {};
+    const kaBadge = $("fdiag-ka-badge");
+    if (kaBadge) {
+      kaBadge.textContent = a.keepAliveActive ? "KA ON" : "KA CLOSE";
+      kaBadge.className = `badge ${a.keepAliveActive ? "badge-ok" : "badge-warn"}`;
+    }
+    const aDetail = $("fdiag-alpaca-detail");
+    if (aDetail) {
+      const lines = [
+        `canFastReadout: ${a.canFastReadout ? "true" : "false"} (applied=${a.fastReadoutApplied ? "true" : "false"}, failed=${a.fastReadoutFailed ? "true" : "false"})`,
+        `maxBin: ${a.maxBin ?? "unknown"} · appliedBin: ${a.appliedBin ?? 1} · sensor: ${a.sensorWidth && a.sensorHeight ? `${a.sensorWidth}×${a.sensorHeight}` : "unknown"} · bayer: ${a.bayerPattern || "unknown"}`,
+        `keepAlive: ${a.keepAliveActive ? "active" : `disabled (${a.keepAliveReason || "close mode"})`}`,
+        `lastSource: ${a.lastSource || "none"} · lastError: ${a.lastError || "none"}`,
+        `camActions: ${Array.isArray(a.cameraActions) && a.cameraActions.length ? a.cameraActions.join(", ") : "(none)"}`,
+        `telActions: ${Array.isArray(a.telescopeActions) && a.telescopeActions.length ? a.telescopeActions.join(", ") : "(none)"}`,
+      ];
+      aDetail.textContent = lines.join("\n");
+      aDetail.style.whiteSpace = "pre-wrap";
+    }
+
+    const bBadge = $("fdiag-bench-badge");
+    const bDetail = $("fdiag-bench-detail");
+    const b = data?.bench;
+    if (bBadge && bDetail) {
+      if (!b) {
+        bBadge.textContent = "SKIPPED";
+        bBadge.className = "badge";
+        bDetail.textContent = "Tap Run Test to time one 0.05s frame.";
+      } else if (!b.ok) {
+        bBadge.textContent = "FAIL";
+        bBadge.className = "badge badge-warn";
+        bDetail.textContent = b.error || "Benchmark failed.";
+      } else {
+        bBadge.textContent = `${b.estFps} fps`;
+        bBadge.className = `badge ${b.estFps >= 5 ? "badge-ok" : "badge-warn"}`;
+        const mb = b.rawBytes >= 1048576 ? `${(b.rawBytes / 1048576).toFixed(2)} MB` : `${Math.round((b.rawBytes || 0) / 1024)} KB`;
+        bDetail.textContent = `total ${b.totalMs}ms (exp ${b.expMs}ms · dl ${b.dlMs}ms · enc ${b.encMs}ms) · raw ${b.rawW}×${b.rawH} (${mb}) · jpeg ${Math.round((b.jpegBytes || 0) / 1024)} KB · bin ${b.binApplied}×${b.binApplied} · fastRO=${b.fastReadoutUsed ? "on" : "off"}`;
+      }
+    }
+
+    const rawEl = $("fdiag-raw");
+    if (rawEl) rawEl.textContent = JSON.stringify(data, null, 2);
+  }
+
+  async function runFastDiagnostic(withBench) {
+    if (!state.attached) {
+      $("fast-diag-dialog")?.close();
+      $("connect-dialog")?.showModal();
+      return;
+    }
+    const runBtn = $("btn-fdiag-run");
+    const probeBtn = $("btn-fdiag-probe");
+    const recEl = $("fdiag-rec");
+    if (withBench && state.cams[fdiagCam]?.fastLoop) {
+      const cs = state.cams[fdiagCam];
+      cs.fastLoop = false;
+      try { cs.fastAbort?.abort(); } catch {}
+      const fb = $(`btn-fast-${fdiagCam}`);
+      if (fb) fb.setAttribute("aria-pressed", "false");
+      const st = $(`fast-ctrl-strip-${fdiagCam}`);
+      if (st) st.hidden = true;
+      updateFpsChip(fdiagCam, 0, 0);
+    }
+    if (runBtn) runBtn.disabled = true;
+    if (probeBtn) probeBtn.disabled = true;
+    if (recEl) {
+      recEl.textContent = withBench
+        ? "Probing RTSP :4554/:4555, checking Alpaca capabilities, and timing one 0.05s frame…"
+        : "Probing RTSP :4554/:4555 and Alpaca capabilities…";
+      recEl.className = "fdiag-rec";
+    }
+    try {
+      const cs = state.cams[fdiagCam] || {};
+      const qs = new URLSearchParams({
+        cam: String(fdiagCam),
+        bench: withBench ? "1" : "0",
+        bin: String(cs.fastBin || 4),
+        roi: String(cs.fastRoi || 1),
+        exp: String(cs.fastExp || 0.05),
+      });
+      const data = await apiGet(`/api/fast/diagnose?${qs.toString()}`);
+      renderFastDiagReport(data);
+    } catch (err) {
+      if (recEl) {
+        recEl.textContent = `Diagnostics failed: ${err.message}`;
+        recEl.className = "fdiag-rec is-warn";
+      }
+      const rawEl = $("fdiag-raw");
+      if (rawEl) rawEl.textContent = String(err.message || err);
+    } finally {
+      if (runBtn) runBtn.disabled = false;
+      if (probeBtn) probeBtn.disabled = false;
+    }
+  }
+
+  function openFastDiagDialog(camId) {
+    setFdiagCam(camId);
+    const dlg = $("fast-diag-dialog");
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    if (state.attached) runFastDiagnostic(false);
+    else {
+      const recEl = $("fdiag-rec");
+      if (recEl) {
+        recEl.textContent = "Connect to your Seestar S30 Pro first, then tap Run Test.";
+        recEl.className = "fdiag-rec is-warn";
+      }
+    }
+  }
+
+  for (const b of document.querySelectorAll("[data-open-fast-diag]")) {
+    b.addEventListener("click", () => openFastDiagDialog(Number(b.dataset.openFastDiag)));
+  }
+  $("btn-more-fast-diag")?.addEventListener("click", () => openFastDiagDialog(fdiagCam));
+  $("btn-fdiag-cam-0")?.addEventListener("click", () => setFdiagCam(0));
+  $("btn-fdiag-cam-1")?.addEventListener("click", () => setFdiagCam(1));
+  $("btn-fdiag-run")?.addEventListener("click", () => runFastDiagnostic(true));
+  $("btn-fdiag-probe")?.addEventListener("click", () => runFastDiagnostic(false));
+  $("btn-fdiag-copy")?.addEventListener("click", async () => {
+    const text = lastFastDiagData
+      ? `Seestar S30 Pro Fast/RTSP Diag\n${lastFastDiagData.recommendation || ""}\n\n${JSON.stringify(lastFastDiagData, null, 2)}`
+      : ($("fdiag-raw")?.textContent || "No report yet");
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Diagnostic report copied.");
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); showToast("Diagnostic report copied."); } catch { showToast("Copy failed — select Raw JSON below.", true); }
+      document.body.removeChild(ta);
+    }
   });
 
   for (const b of document.querySelectorAll("[data-shutter-cam]")) {
@@ -2800,6 +3017,8 @@
         if (fb) fb.setAttribute("aria-pressed", "false");
         const st = $(`fast-ctrl-strip-${id}`);
         if (st) st.hidden = true;
+        const rb = $(`rtsp-banner-${id}`);
+        if (rb) rb.hidden = true;
         updateFpsChip(id, 0, 0);
       }
       state.seq.active = false; renderSeqBanner();

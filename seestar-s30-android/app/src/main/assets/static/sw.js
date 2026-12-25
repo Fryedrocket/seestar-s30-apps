@@ -1,4 +1,4 @@
-const CACHE_NAME = "s30pro-alpaca-shell-v15";
+const CACHE_NAME = "s30pro-alpaca-shell-v16";
 const SHELL_ASSETS = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
