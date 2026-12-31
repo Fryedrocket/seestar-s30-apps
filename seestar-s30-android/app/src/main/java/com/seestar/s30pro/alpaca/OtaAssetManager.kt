@@ -178,21 +178,27 @@ class OtaAssetManager(private val context: Context) {
             val raw = fetchBytes(OtaLogic.OTA_MANIFEST_URL)
             val bundle = OtaLogic.parseOtaManifest(String(raw, Charsets.UTF_8), pkgName)
                 ?: return out.put("otaAvailable", false).put("otaOk", false)
+                    .put("otaError", "Manifest missing valid bundle for $pkgName")
             lastBundle = bundle
             val newer = OtaLogic.isOtaNewer(installedName, installedCode, actVer, actCode, bundle)
             val compatible = installedCode >= bundle.minNativeVersionCode
             val totalBytes = bundle.files.sumOf { it.sizeBytes }
+            val needsNative = newer && !compatible
             out.put("otaOk", true)
                 .put("otaAvailable", newer && compatible)
-                .put("otaNeedsNative", newer && !compatible)
+                .put("otaNeedsNative", needsNative)
+                .put("otaNeedsNativeReason", if (needsNative) "Requires native APK code ${bundle.minNativeVersionCode}+ (installed: $installedCode)" else JSONObject.NULL)
                 .put("otaLatestVersion", bundle.bundleVersion)
                 .put("otaLatestCode", bundle.bundleCode)
                 .put("otaMinNativeCode", bundle.minNativeVersionCode)
                 .put("otaSizeBytes", totalBytes)
                 .put("otaNotes", bundle.notes)
                 .put("otaFileCount", bundle.files.size)
-        } catch (_: Throwable) {
-            out.put("otaOk", false).put("otaAvailable", false)
+        } catch (e: Throwable) {
+            val detail = (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName).take(140)
+            out.put("otaOk", false)
+                .put("otaAvailable", false)
+                .put("otaError", detail)
         }
     }
 

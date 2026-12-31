@@ -669,13 +669,17 @@ class LocalWebServer(
                 }
 
                 val targetProbe = if (cam == 1) wideProbe else teleProbe
+                val shortErr = compactSocketError(targetProbe.error)
+                val alpacaLimitNote = if (!canFastRo && (maxBin ?: 1) <= 1) {
+                    " Camera reports maxBin=1 and canFastReadout=false, so full-frame Alpaca transfers ~16 MB/frame (~0.4-0.5 fps); try 50%/25% ROI if supported."
+                } else ""
                 val recommendation = when {
                     targetProbe.open && targetProbe.codec == "H264" ->
                         "RTSP :${targetProbe.port} is OPEN (${targetProbe.codec}${if (targetProbe.width > 0) " ${targetProbe.width}×${targetProbe.height}" else ""}) — 20 fps streaming is ready."
                     targetProbe.open ->
                         "RTSP :${targetProbe.port} responded (${targetProbe.statusLine}) but reported: ${targetProbe.error.ifEmpty { "no H.264 video track" }}."
                     else ->
-                        "RTSP :${targetProbe.port} is CLOSED (${targetProbe.error}). Open the ZWO Seestar app, enter Scenery/Landscape or Solar System mode to turn on 20 fps RTSP, then return here and tap Fast. (Plain Alpaca stays under ~2 fps on raw frames.)"
+                        "RTSP :${targetProbe.port} is CLOSED ($shortErr). Open the ZWO Seestar app, enter Scenery/Landscape or Solar System mode to enable 20 fps RTSP, then return and tap Fast.$alpacaLimitNote"
                 }
 
                 sendJson(out, JSONObject().apply {
@@ -946,6 +950,17 @@ class LocalWebServer(
             .replace(Regex("[^\\x20-\\x7E]"), "")
             .trim().take(220)
 
+    private fun compactSocketError(raw: String): String {
+        val s = sanitizeHdr(raw)
+        return when {
+            s.contains("ECONNREFUSED", ignoreCase = true) || s.contains("Connection refused", ignoreCase = true) -> "Connection refused"
+            s.contains("ETIMEDOUT", ignoreCase = true) || s.contains("timed out", ignoreCase = true) -> "Timed out"
+            s.contains("EHOSTUNREACH", ignoreCase = true) || s.contains("No route to host", ignoreCase = true) -> "Host unreachable"
+            s.contains("ENETUNREACH", ignoreCase = true) -> "Network unreachable"
+            else -> s.ifEmpty { "closed" }
+        }
+    }
+
     private fun applySafeBin(c: AlpacaClient, cam: Int, requestedBin: Int): Int {
         val maxBin = c.queryMaxBin(cam)
         val clamped = if (maxBin != null) requestedBin.coerceIn(1, maxBin) else requestedBin.coerceIn(1, 4)
@@ -1084,7 +1099,7 @@ class LocalWebServer(
                         return
                     }
                 } else {
-                    val reason = sanitizeHdr(probe.error.ifEmpty { if (probe.statusLine.isNotEmpty()) probe.statusLine else "closed" })
+                    val reason = compactSocketError(probe.error.ifEmpty { if (probe.statusLine.isNotEmpty()) probe.statusLine else "closed" })
                     rtspHint = if (probe.open) {
                         "RTSP :$rtspPort returned $reason - falling back to Alpaca."
                     } else {

@@ -340,6 +340,39 @@ class MainActivity : Activity() {
         fun openReleasesPage() {
             updater.openReleasesPage()
         }
+
+        @JavascriptInterface
+        fun openObtainium(deepLinkUrl: String) {
+            runOnUiThread {
+                val safe = deepLinkUrl.trim()
+                val allowed = safe.startsWith("obtainium://add/https://github.com/Fryedrocket/seestar-s30-apps")
+                if (!allowed) {
+                    Toast.makeText(this@MainActivity, "Blocked unexpected Obtainium URL.", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                try {
+                    val intent = android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(safe)
+                    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    startActivity(intent)
+                } catch (_: Throwable) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Obtainium isn't installed — opening GitHub Releases for Obtainium/APK.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    try {
+                        startActivity(
+                            android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://github.com/ImranR98/Obtainium/releases/latest")
+                            ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        )
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
